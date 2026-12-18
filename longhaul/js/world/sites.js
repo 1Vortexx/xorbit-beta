@@ -2,7 +2,7 @@
 // A site owns a levelled pad (registered here so terrain, buildings and collision agree) and sometimes a dirt
 // side track that leaves the highway and ends at the pad.
 import {
-  CHUNK, ROAD_HALF, getSeed, seedEpoch, rng, hashStr, roadX, roadY, roadDir, roadSlope, naturalHeight, smooth,
+  CHUNK, ROAD_HALF, getSeed, seedEpoch, rng, hashStr, roadX, baseRoadY, mountainRoadRise, roadDir, roadSlope, naturalHeight, smooth,
 } from "./base.js";
 
 // Site-local frame: origin = pad centre, +z = "front" (towards the highway), +x along the frontage.
@@ -62,9 +62,9 @@ function tryPlace(kind, zs, side, L, along) {
     if (gap < ROAD_HALF + 1.5) return null;
     if (!L) score += Math.abs(gap - FRONT_GAP) * 0.5;
   }
-  const grade = Math.abs(roadY(zs + 30) - roadY(zs - 30)) / 60;
+  const grade = Math.abs(baseRoadY(zs + 30) - baseRoadY(zs - 30)) / 60;
   score += grade * 220;
-  let y = roadY(zs), route = null;
+  let y = baseRoadY(zs), route = null;
   if (L > 0) {
     // level of the pad = the natural ground there; the track is graded between the road and the pad
     y = 0;
@@ -83,7 +83,7 @@ function tryPlace(kind, zs, side, L, along) {
       if (i) len += Math.hypot(bx - pts[i - 1].x, bz - pts[i - 1].z);
       pts.push({ x: bx, z: bz, y: naturalHeight(bx, bz), s: len });
     }
-    pts[0].y = roadY(zs); pts[N].y = y;
+    pts[0].y = baseRoadY(zs); pts[N].y = y;
     for (let pass = 0; pass < 6; pass++) {
       let prev = pts[0].y;
       for (let i = 1; i < N; i++) { const cur = pts[i].y; pts[i].y = (prev + cur * 2 + pts[i + 1].y) / 4; prev = cur; }
@@ -120,6 +120,13 @@ function place(kind, zNominal, rand, opts = {}) {
 }
 
 function finish(c, extra) {
+  // Keep seeded sites and save IDs in place while carrying their pads and tracks onto the higher road.
+  const padRise = mountainRoadRise(c.route ? c.z : c.zRoad);
+  c.y += padRise;
+  if (c.route) {
+    const roadRise = mountainRoadRise(c.zRoad);
+    for (const point of c.route.pts) point.y += roadRise + (padRise - roadRise) * point.s / c.route.len;
+  }
   const K = KINDS[extra && extra.start ? "start" : c.kind];
   const id = "s" + Math.floor(c.zRoad / 10);
   const h = hashStr(seed + ":" + id);

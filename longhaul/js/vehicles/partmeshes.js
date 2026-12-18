@@ -6,7 +6,18 @@ import { M, materialsReady, prepareMaterials } from "./materials.js";
 import { Batch, box, rbox, cyl, torus, tube, lathe, sphere } from "./loft.js";
 
 // ww: whitewall band on the outer sidewall and a full chrome hubcap
-const WHEELS = { wheel_16: { R: 0.38, w: 0.25, paint: 0xcfc8b6 }, wheel_14: { R: 0.31, w: 0.2, paint: 0x9a9c9e }, wheel_15ww: { R: 0.36, w: 0.21, paint: 0x101010, ww: true } };
+// style: steel (vented steel disc, the default) | cover (full wheel cover) | dish (dually deep dish) | spoke (off-road
+// slotted wheel) | heavy (22.5" disc with hand holes and a ten-stud nut ring). rim: rim radius / tyre radius. at: chunky tread.
+const WHEELS = {
+  wheel_13: { R: 0.285, w: 0.17, paint: 0x8d9093, style: "cover", rim: 0.56 },
+  wheel_14: { R: 0.31, w: 0.2, paint: 0x9a9c9e },
+  wheel_15: { R: 0.345, w: 0.215, paint: 0xbfc0bd, style: "cover", rim: 0.56 },
+  wheel_15ww: { R: 0.36, w: 0.21, paint: 0x101010, ww: true },
+  wheel_16: { R: 0.38, w: 0.25, paint: 0xcfc8b6 },
+  wheel_16d: { R: 0.385, w: 0.21, paint: 0xd6d2c6, style: "dish", rim: 0.55 },
+  wheel_16at: { R: 0.415, w: 0.3, paint: 0x1c1c1c, style: "spoke", rim: 0.5, at: true },
+  wheel_225: { R: 0.52, w: 0.27, paint: 0xd2d3cf, style: "heavy", rim: 0.55 },
+};
 const RUST = 0x6b3a1c;
 function mix(a, b, t) {
   const ch = (s) => Math.round(((a >> s) & 255) + (((b >> s) & 255) - ((a >> s) & 255)) * t);
@@ -14,13 +25,19 @@ function mix(a, b, t) {
 }
 
 function wheelMesh(type, item) {
-  const { R, w, paint, ww } = WHEELS[type], hw = w / 2, rr = R * 0.59;
+  const { R, w, paint, ww, style = "steel", rim = 0.59, at } = WHEELS[type], hw = w / 2, rr = R * rim;
   const wear = 1 - (item?.cond ?? 70) / 100;
   const g = new THREE.Group();
   const b = new Batch();
-  b.add(lathe([[rr, -hw * 0.8], [R - 0.085, -hw * 0.98], [R - 0.03, -hw * 0.94], [R - 0.005, -hw * 0.72], [R, -hw * 0.3], [R, hw * 0.3],
-    [R - 0.005, hw * 0.72], [R - 0.03, hw * 0.94], [R - 0.085, hw * 0.98], [rr, hw * 0.8]], 28), M.tyre);
+  const sh = (R - rr) * (at ? 0.3 : 0.22);                 // shoulder: squarer on off-road and truck tyres
+  b.add(lathe([[rr, -hw * 0.8], [R - sh * 1.4, -hw * 0.98], [R - sh * 0.5, -hw * 0.94], [R - 0.005, -hw * 0.72], [R, -hw * 0.3], [R, hw * 0.3],
+    [R - 0.005, hw * 0.72], [R - sh * 0.5, hw * 0.94], [R - sh * 1.4, hw * 0.98], [rr, hw * 0.8]], R > 0.45 ? 36 : 28), at ? M.tyreAT : M.tyre);
+  if (at) for (let i = 0; i < 30; i++) {                  // tread blocks standing proud of the carcass
+    const a = (i / 30) * 6.283, side = i % 2 ? 1 : -1;
+    b.add(box(0.05, hw * 0.75, 0.016), M.vc, { p: [Math.cos(a) * (R + 0.004), side * hw * 0.42, Math.sin(a) * (R + 0.004)], r: [0, -a, 0], c: 0x1a1a1b });
+  }
   const steel = mix(paint, RUST, 0.15 + wear * 0.4);
+  if (style !== "steel") { wheelFace(b, style, { R, rr, hw, steel, paint, wear }); b.build(g); g.userData.radius = R; g.userData.width = w; return g; }
   // Outer rim face, dish and barrel
   b.add(lathe([[rr + 0.012, hw * 0.78], [rr + 0.004, hw * 0.86], [rr - 0.012, hw * 0.8], [rr - 0.022, hw * 0.52], [rr * 0.8, hw * 0.4], [rr * 0.52, hw * 0.52]], 24), M.vc, { c: steel });
   b.add(lathe([[rr * 0.52, hw * 0.52], [rr * 0.46, hw * 0.66], [rr * 0.24, hw * 0.74], [0.001, hw * 0.76]], 20), M.vcMetal, { c: 0xd6d6d2 });
@@ -47,6 +64,49 @@ function wheelMesh(type, item) {
   return g;
 }
 
+// Wheel faces other than the plain vented steel one. Same frame: axle +y, outer face up.
+function wheelFace(b, style, { R, rr, hw, steel, paint, wear }) {
+  const chrome = 0xd9d9d5, dark = 0x2a2623;
+  // Barrel and inner face (same for all)
+  b.add(lathe([[0.001, -hw * 0.25], [rr * 0.55, -hw * 0.25], [rr - 0.02, -hw * 0.5], [rr + 0.004, -hw * 0.86], [rr + 0.012, -hw * 0.78]], 20), M.vcRough, { c: dark });
+  if (style === "cover") {
+    // Full stainless wheel cover: rolled outer lip, a ring of turbine slots, raised centre
+    b.add(lathe([[rr + 0.012, hw * 0.8], [rr + 0.004, hw * 0.9], [rr * 0.9, hw * 0.98], [rr * 0.72, hw * 0.96], [rr * 0.6, hw * 1.02], [rr * 0.3, hw * 1.06], [0.001, hw * 1.08]], 28), M.vcMetal, { c: mix(chrome, 0x8a8478, wear * 0.4) });
+    for (let i = 0; i < 18; i++) {
+      const a = (i / 18) * 6.283, r = rr * 0.8;
+      b.add(rbox(0.018, 0.008, rr * 0.22, 0.004, 1), M.vc, { p: [Math.cos(a) * r, hw * 0.99, Math.sin(a) * r], r: [0, -a + 0.4, 0], c: 0x2b2b2b });
+    }
+    b.add(cyl(rr * 0.22, rr * 0.22, 0.008, 18), M.vc, { p: [0, hw * 1.09, 0], c: 0x3a3c40 });
+    return;
+  }
+  if (style === "dish") {
+    // Dually: deep-dished steel with large hand holes, the nut ring at the bottom of the dish
+    b.add(lathe([[rr + 0.012, hw * 0.78], [rr + 0.004, hw * 0.86], [rr - 0.012, hw * 0.8], [rr * 0.85, hw * 0.2], [rr * 0.5, hw * 0.05], [rr * 0.28, hw * 0.1]], 24), M.vc, { c: steel });
+    for (let i = 0; i < 6; i++) { const a = (i / 6) * 6.283; b.add(cyl(0.035, 0.035, 0.01, 12), M.vc, { p: [Math.cos(a) * rr * 0.66, hw * 0.13, Math.sin(a) * rr * 0.66], c: 0x0c0c0c }); }
+    b.add(cyl(rr * 0.28, rr * 0.24, 0.05, 16), M.vcMetal, { p: [0, hw * 0.2, 0], c: 0xb6b6b0 });
+    for (let i = 0; i < 8; i++) { const a = (i / 8) * 6.283; b.add(cyl(0.011, 0.011, 0.03, 6), M.vcMetal, { p: [Math.cos(a) * rr * 0.36, hw * 0.16, Math.sin(a) * rr * 0.36], c: 0x9a9a96 }); }
+    return;
+  }
+  if (style === "spoke") {
+    // Off-road slotted wheel, black with a machined lip
+    b.add(lathe([[rr + 0.012, hw * 0.8], [rr + 0.004, hw * 0.9], [rr - 0.012, hw * 0.84], [rr * 0.82, hw * 0.62], [rr * 0.35, hw * 0.66], [0.001, hw * 0.7]], 24), M.vc, { c: steel });
+    b.add(torus(rr - 0.004, 0.008, 28, 5, "y"), M.vcMetal, { p: [0, hw * 0.88, 0], c: 0xbdbdb8 });
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * 6.283, r = rr * 0.6;
+      b.add(rbox(rr * 0.34, 0.012, 0.05, 0.012, 1), M.vc, { p: [Math.cos(a) * r, hw * 0.66, Math.sin(a) * r], r: [0, -a, 0], c: 0x050505 });
+    }
+    b.add(cyl(rr * 0.22, rr * 0.2, 0.04, 14), M.vcMetal, { p: [0, hw * 0.74, 0], c: 0x9c9c98 });
+    for (let i = 0; i < 6; i++) { const a = (i / 6) * 6.283; b.add(cyl(0.011, 0.011, 0.025, 6), M.vcMetal, { p: [Math.cos(a) * rr * 0.32, hw * 0.72, Math.sin(a) * rr * 0.32], c: 0xb0b0ac }); }
+    return;
+  }
+  // heavy: flat steel disc, ten hand holes, a raised hub with ten nuts
+  b.add(lathe([[rr + 0.014, hw * 0.8], [rr + 0.004, hw * 0.88], [rr - 0.014, hw * 0.8], [rr * 0.9, hw * 0.42], [rr * 0.45, hw * 0.38], [rr * 0.32, hw * 0.48]], 28), M.vc, { c: steel });
+  for (let i = 0; i < 10; i++) { const a = (i / 10) * 6.283; b.add(cyl(0.028, 0.028, 0.012, 10), M.vc, { p: [Math.cos(a) * rr * 0.68, hw * 0.4, Math.sin(a) * rr * 0.68], s: [1, 1, 1.5], c: 0x0b0b0b }); }
+  b.add(cyl(rr * 0.32, rr * 0.28, 0.06, 18), M.vcRough, { p: [0, hw * 0.5, 0], c: mix(0x6a6a66, RUST, wear * 0.4) });
+  for (let i = 0; i < 10; i++) { const a = (i / 10) * 6.283; b.add(cyl(0.014, 0.014, 0.035, 6), M.vcMetal, { p: [Math.cos(a) * rr * 0.38, hw * 0.46, Math.sin(a) * rr * 0.38], c: 0xa8a8a2 }); }
+  b.add(cyl(rr * 0.15, rr * 0.13, 0.08, 12), M.vcMetal, { p: [0, hw * 0.6, 0], c: 0x8d8d88 });
+}
+
 // Brake drum + backing plate left on the hub when the wheel is off (axle = +y, outer face up)
 export function drumMesh(R) {
   const g = new THREE.Group(), b = new Batch(), r = R * 0.36;
@@ -64,6 +124,11 @@ const ENGINE_LOOK = {
   engine_bigblock: { n: 8, vee: true, L: 0.9, H: 0.76, blockW: 0.46, blockL: 0.66, paint: 0x1c1c1e, cover: 0xd8dadc },
   engine_v12: { n: 12, vee: true, L: 1.0, H: 0.7, blockW: 0.44, blockL: 0.84, paint: 0x6a0f12, cover: 0xd9d9d6 },
   engine_i4: { n: 4, vee: false, L: 0.7, H: 0.66, blockW: 0.27, blockL: 0.5, paint: 0x3d3f42, cover: 0x8f1f1a },
+  engine_i4s: { n: 4, vee: false, L: 0.6, H: 0.6, blockW: 0.25, blockL: 0.44, paint: 0x6b6d6e, cover: 0x2d4f7d },
+  engine_v6: { n: 6, vee: true, L: 0.72, H: 0.68, blockW: 0.4, blockL: 0.5, paint: 0x2b3a5a, cover: 0x2b3a5a },
+  // Diesels: the inline six drawn bigger, no ignition, a turbocharger on the exhaust side
+  engine_diesel: { n: 6, vee: false, L: 0.98, H: 0.74, blockW: 0.3, blockL: 0.74, paint: 0x2f4a3a, cover: 0x2f4a3a, diesel: true, scale: 1.3 },
+  engine_diesel_hd: { n: 6, vee: false, L: 0.98, H: 0.74, blockW: 0.3, blockL: 0.74, paint: 0xb8b6ae, cover: 0x1a1a1a, diesel: true, scale: 1.6 },
 };
 
 function engineMesh(type, item) {
@@ -101,8 +166,19 @@ function engineMesh(type, item) {
     b.add(cyl(ar, ar, 0.07, 20), M.vc, { p: [mx - 0.03, topY + 0.205, 0], c: mix(0x1a1a1a, RUST, wear * 0.3) });
     b.add(cyl(ar + 0.006, ar + 0.006, 0.012, 20), M.vcMetal, { p: [mx - 0.03, topY + 0.245, 0], c: 0xc9c9c4 });
     b.add(cyl(0.012, 0.012, 0.02, 6), M.vcMetal, { p: [mx - 0.03, topY + 0.26, 0], c: 0xd6d6d2 });
-    // Distributor, coil and plug leads on the left (+x)
     const dx = k.blockW / 2 + 0.03, dz = -bl * 0.08;
+    if (k.diesel) {
+      // Injection pump low on the left with six steel lines up to the injectors; turbo on the exhaust side
+      b.add(rbox(0.08, 0.1, 0.24, 0.015), M.vcRough, { p: [dx + 0.01, blockY + 0.04, bl * 0.2], c: alu });
+      for (let i = 0; i < k.n; i++) {
+        const z = -bl * 0.4 + (i / (k.n - 1)) * bl * 0.8;
+        b.add(tube([[dx, blockY + 0.08, bl * 0.2], [dx + 0.01, topY + 0.04, (z + bl * 0.2) / 2], [k.blockW / 2 - 0.02, topY + 0.08, z]], 0.004, 8, 4), M.vcMetal, { c: 0x9a9a96 });
+      }
+      b.add(torus(0.07, 0.035, 14, 8, "z"), M.vcRough, { p: [mx - 0.08, topY + 0.02, -bl * 0.1], c: rusty });
+      b.add(cyl(0.06, 0.06, 0.08, 12, "z"), M.vcRough, { p: [mx - 0.08, topY + 0.02, -bl * 0.1 + 0.07], c: alu });
+      b.add(tube([[mx - 0.08, topY + 0.1, -bl * 0.1], [mx - 0.06, topY + 0.24, 0], [mx - 0.03, topY + 0.2, bl * 0.2]], 0.04, 10, 8), M.vc, { c: 0x161616 });
+    } else {
+    // Distributor, coil and plug leads on the left (+x)
     b.add(cyl(0.03, 0.03, 0.09, 8), M.vcRough, { p: [dx, topY - 0.02, dz], c: alu });
     b.add(cyl(0.02, 0.038, 0.05, 8), M.vc, { p: [dx, topY + 0.045, dz], c: 0x5a2a1c });
     b.add(cyl(0.025, 0.025, 0.09, 8, "z"), M.vc, { p: [dx + 0.02, topY + 0.1, bl * 0.34], c: 0x151515 });
@@ -110,6 +186,7 @@ function engineMesh(type, item) {
       const z = -bl * 0.4 + (i / (k.n - 1)) * bl * 0.8;
       b.add(cyl(0.011, 0.011, 0.05, 6, "x"), M.vc, { p: [k.blockW / 2 - 0.01, topY + 0.06, z], c: 0xd8d2c2 });       // plug
       b.add(tube([[dx, topY + 0.07, dz], [dx + 0.03, topY + 0.13, (dz + z) / 2], [k.blockW / 2 + 0.02, topY + 0.065, z]], 0.005, 6, 4), M.vc, { c: 0x141414 });
+    }
     }
     b.add(cyl(0.045, 0.045, 0.11, 10, "x"), M.vc, { p: [k.blockW / 2 + 0.05, blockY - 0.09, bl * 0.12], c: 0xc8641e }); // oil filter
     b.add(cyl(0.045, 0.045, 0.2, 8, "z"), M.vcRough, { p: [mx + 0.05, blockY - 0.13, -bl * 0.32], c: iron });          // starter
@@ -175,6 +252,7 @@ function engineMesh(type, item) {
   const grab = new THREE.Mesh(box(0.08, 0.14, 0.08), M.proxy); grab.position.set(dip[2][0], dip[2][1] - 0.03, dip[2][2]);
   dg.add(grab);
   g.add(dg);
+  if (k.scale) g.scale.setScalar(k.scale);
   return g;
 }
 

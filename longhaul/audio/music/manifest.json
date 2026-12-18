@@ -3,8 +3,16 @@
     { "cover": "covers/mojang-please-hire-me.png", "file": "mojang, please hire me(menu).mp3", "title": "mojang, please hire me", "artist": "Jaobi" },
     { "cover": "covers/you-used-to-remember.png", "file": "you used to remember(menu2).mp3", "title": "you used to remember", "artist": "Jaobi" },
     { "cover": "covers/if-i-made-music-for-the-nether.png", "file": "if i made music for the nether(menu3).mp3", "title": "if i made music for the nether", "artist": "Jaobi" },
+    { "cover": "covers/glass-gardens.png", "file": "glass gardens.mp3", "title": "Glass Gardens", "artist": "FoggySunrise", "license": "Pixabay Content License" },
+    { "cover": "covers/underwater.png", "file": "underwater.mp3", "title": "Underwater", "artist": "MoodMode", "license": "Pixabay Content License" },
+    { "cover": "covers/airy-timelapse.png", "file": "airy timelapse.mp3", "title": "Airy Timelapse", "artist": "Roman Sol", "license": "Pixabay Content License" },
+    { "cover": "covers/twilight-game-menu.png", "file": "twilight game menu.mp3", "title": "Twilight Game Menu", "artist": "Siarhei Korbut", "license": "Pixabay Content License" },
     { "file": "get me out of here (demo).mp3", "title": "Get Me Out Of Here (Demo Ver.)", "artist": "Michael Lester", "achievement": "get_me_out", "chance": 0.02 }
   ],
   "radio": [],
-  "options": { "menuOrder": "sequence", "radioOrder": "shuffle", "loop": true }
+  "radioStream": { "catalog": "https://uv.xorbit.org/longhaul-radio/manifest.json" },
+  "cues": {
+    "opening": { "file": "Prologue swell.mp3", "title": "Prologue swell" }
+  },
+  "options": { "menuOrder": "shuffle", "radioOrder": "shuffle", "loop": true }
 }

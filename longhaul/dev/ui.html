@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="../css/base.css"/>
   <link rel="stylesheet" href="../css/hud.css"/>
   <link rel="stylesheet" href="../css/menus.css"/>
+  <script type="importmap">{"imports":{"three":"../vendor/three/three.module.js","three/addons/":"../vendor/three/addons/"}}</script>
   <style>
     /* photo-like stand-in for the 3D view: bright sand + sky, or night with ?bg=night */
     #bg { position: fixed; inset: 0; background:
@@ -27,9 +28,10 @@
   <script type="module">
     // ?view=gate|loading|main|main-nosave|main-error|newjourney|confirm|settings|controls|credits|pause|inventory|shop|gameover|sleep
     //       |dialogue-toll|dialogue-robbery|dialogue-ransom|dialogue-hitch|gameover-enc
-    //       |hud-drive|hud-foot|hud-fade   &enc=info|warn|crit|done  &sub=1  &prompt=1  &say=1 (bus npc:say)  &tab=<tab id>  &bg=night  &show=minimal|off  &scale=1.5  &hc=1  &units=mi  &still=1
+    //       |hud-drive|hud-foot|hud-fade   &enc=info|warn|crit|done|story  &map=1  &sub=1  &prompt=1  &say=1 (bus npc:say)  &tab=<tab id>  &bg=night  &show=minimal|off  &scale=1.5  &hc=1  &units=mi  &still=1
     import { hud } from "../js/ui/hud.js";
     import { menus } from "../js/ui/menus.js";
+    import { Minimap } from "../js/map.js";
     import * as input from "../js/input.js";
     import { emit, notify, on } from "../js/core/bus.js";
 
@@ -94,6 +96,7 @@
       warn: { title: "Roadblock ahead", text: "The leader is waving you down. Stop, or turn back now.", level: "warn", pursuers: null, prompt: "Talk to the roadblock leader" },
       crit: { title: "Pursuit", text: "They are coming after you. Make them crash, or lose them.", level: "crit", pursuers: { able: 2, total: 3 }, prompt: null },
       done: { title: "You got away", text: "Nobody is left to follow you.", level: "info", pursuers: { able: 0, total: 3 }, prompt: null },
+      story: { title: "The Way Back · P01 · The Window Seat", text: "Find Room 9 · Open the history classroom door, west corridor", level: "info", objective: true },
     };
     const hudState = (t) => {
       const drive = view === "hud-drive", w = q.has("still") ? 0.4 : (Math.sin(t / 900) + 1) / 2;
@@ -109,7 +112,7 @@
         held: { name: "Engine oil jug, synthetic (4 L)", qty: "2.5 L", hints: ["LMB drop", "RMB throw", "R rotate", "Q stow"] },
         cargoHint: "Put it down to secure it in the bed",
         slots, selected: 4, progress: q.has("calm") ? null : { label: "Refuelling", pct: w }, lite: true, music: { title: "Heat Shimmer", artist: "Dry Lake Radio" },
-        encounter: ENC[q.get("enc")] || null,
+        encounter: ENC[q.get("enc")] || null, journal: q.get("enc") === "story",
         subtitle: q.has("sub") ? { name: "Dutch", text: "Last warning. Turn that engine off and step out where I can see you." } : null,
         prompt: q.has("prompt") ? "E  Talk to the hitchhiker" : drive && !q.has("enc") && !q.has("calm") ? "Engine stopped. Press K to start it." : null,
       };
@@ -120,8 +123,20 @@
       if (!q.has("unlocked")) emit("pointerlock", true);
       hud.setVignette({ hurt: q.has("hurt") ? 0.7 : 0, tired: q.has("tired") ? 0.7 : 0 });
       if (view === "hud-fade") hud.fade(0.85, "Sleeping… 03:10");
-      const loop = (t) => { hud.update(hudState(t)); input.endFrame(); requestAnimationFrame(loop); };
+      const map = q.has("map") ? new Minimap() : null;
+      const mapData = () => ({
+        memory: { road: [[-1000, 1200]], trail: [] }, sites: [],
+        me: { x: 30, z: 0, yaw: .3 }, pins: [{ x: -212, z: -110, current: true }],
+        routes: [{ pts: [{ x: 60, z: -110 }, { x: -212, z: -110 }], color: "#e7c391", road: true }],
+      });
+      let last = 0;
+      const loop = (t) => {
+        hud.update(hudState(t));
+        map?.update((t - last) / 1000, prefs.hud.show === "full", mapData);
+        last = t; input.endFrame(); requestAnimationFrame(loop);
+      };
       requestAnimationFrame(loop);
+      if (!map) hud.root.classList.add("no-map");
       if (q.has("say")) emit("npc:say", { name: "Rosa", text: "You can let me out anywhere past the water tower.", ms: 60000 });
       if (!q.has("calm")) {
         notify("Engine overheating – stop and let it cool", { level: "crit", key: "heat" });

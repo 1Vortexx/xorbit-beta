@@ -1,0 +1,23 @@
+<!doctype html><html><head><meta charset="utf-8"><script type="importmap">{"imports":{"three":"../vendor/three/three.module.js","three/addons/":"../vendor/three/addons/"}}</script></head>
+<body><pre id="out">…</pre><script type="module">
+import * as THREE from "three";
+import { preparePeople } from "../js/people/assets.js";
+import { buildPerson } from "../js/people/build.js";
+import { Motion } from "../js/people/motion.js";
+import { wear } from "../js/people/details.js";
+import * as CORE from "../js/people/cast/core.js";
+await preparePeople();
+const p = buildPerson(CORE.CAL); wear(p, CORE.CAL.outfits.road());
+const m = new Motion(p, {}); const d0 = m.leanDistance("left");
+const W = new URLSearchParams(location.search).get("wall") || "left";
+const before = {}; for (let i = 0; i < 60; i++) m.update(1 / 60, {}); p.group.updateMatrixWorld(true);
+before.head = p.bones.Head.getWorldPosition(new THREE.Vector3()).toArray().map(x => +x.toFixed(3));
+m.setIdle("lean", { wall: W });
+for (let i = 0; i < 300; i++) m.update(1 / 60, { wall: { side: W } });
+p.group.updateMatrixWorld(true);
+const w = (n) => p.bones[n].getWorldPosition(new THREE.Vector3()).toArray().map(x => +x.toFixed(3));
+// outermost jacket point on the left at shoulder height
+let maxX = -1; const v = new THREE.Vector3();
+for (const g of p.garments) { const P = g.geometry.attributes.position; for (let i = 0; i < P.count; i += 3) { g.getVertexPosition(i, v); if (v.y > 1.0) maxX = Math.max(maxX, v.x); } }
+document.querySelector("#out").textContent = JSON.stringify({ before, head: w("Head"), contact: m.contact, d0, lean: m.idle.lean, upperarm_l: w("upperarm_l"), footL: w("foot_l"), footR: w("foot_r"), root: w("root"), clothMaxX: maxX, armBulk: p.armBulk });
+</script></body></html>

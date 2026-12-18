@@ -24,10 +24,14 @@ const list = [];
 // when nothing is hit or an occluder is in front. `ignore` = Object3D whose subtree is skipped (the held prop).
 // A `soft` target (a volume such as a truck bed) only wins when nothing else is hit inside it; an occluder behind
 // it still counts as hitting the volume.
-export function raycastTargets(raycaster, maxDist, ignore = null) {
+// With a cab root, only its interior controls can be used. Solid geometry in that vehicle still blocks the ray.
+export function raycastTargets(raycaster, maxDist, ignore = null, cab = null) {
   list.length = 0;
-  for (const o of roots) if (o.visible && o.parent) list.push(o);
-  for (const o of occluders) if (o.visible && o.parent) list.push(o);
+  if (cab) list.push(cab);
+  else {
+    for (const o of roots) if (o.visible && o.parent && !o.userData.target?.cabOnly) list.push(o);
+    for (const o of occluders) if (o.visible && o.parent) list.push(o);
+  }
   const far = raycaster.far;
   raycaster.far = maxDist;
   const hits = raycaster.intersectObjects(list, true);
@@ -40,7 +44,11 @@ export function raycastTargets(raycaster, maxDist, ignore = null) {
       if (!p.visible) { hidden = true; break; }
       if (!target && p.userData.target) target = p.userData.target;
     }
-    if (skip || hidden) continue;
+    if (skip || hidden || (!cab && target?.cabOnly)) continue;
+    if (cab && !target?.cabOnly) {
+      if (h.object.material?.visible === false) continue;
+      target = null;
+    }
     if (blockedAt >= 0) {     // an occluder was hit: only a soft volume just behind it (a ray grazing a bed rail) counts
       return target && target.soft && h.distance - blockedAt < 0.15 ? { target, object: h.object, point: h.point, distance: h.distance } : null;
     }

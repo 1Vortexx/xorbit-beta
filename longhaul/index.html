@@ -2,14 +2,49 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8"/>
-  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"/>
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Long Haul</title>
   <link rel="icon" type="image/png" href="assets/branding/long-haul-icon.png"/>
-  <link rel="stylesheet" href="css/base.css"/>
-  <link rel="stylesheet" href="css/hud.css"/>
-  <link rel="stylesheet" href="css/menus.css"/>
-  <script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/addons/":"./vendor/three/addons/"}}</script>
-  <link rel="manifest" href="./manifest.webmanifest">
+  <script>
+    // Some school and work networks (and edge security checks) refuse a stylesheet now and then with a 403, and
+    // without it the menus or HUD come up unstyled. A sheet that fails retries once, then loads the same file of the
+    // same release from a mirror of the GitHub repo (jsDelivr), which sits outside that path.
+    window.lhStyleFallback = function (link) {
+      var tries = +(link.dataset.tries || 0), path = link.getAttribute("href").split("?")[0].replace(/^(\.\/)?/, "").replace(/^.*\/longhaul\//, "");
+      link.dataset.tries = tries + 1;
+      if (tries === 0) link.href = path + "?retry=" + Date.now();
+      else if (tries === 1) link.href = "https://cdn.jsdelivr.net/gh/1Vortexx/" + (/^beta\./.test(location.hostname) ? "xorbit-beta" : "X-ORBIT-Desktop") + "@main/longhaul/" + path;
+    };
+  </script>
+  <link rel="stylesheet" href="css/base.css" onerror="lhStyleFallback(this)"/>
+  <link rel="stylesheet" href="css/hud.css" onerror="lhStyleFallback(this)"/>
+  <link rel="stylesheet" href="css/menus.css" onerror="lhStyleFallback(this)"/>
+  <link rel="stylesheet" href="css/touch.css" onerror="lhStyleFallback(this)"/>
+  <!-- Load the updated vehicle geometry as one shared module, including in browsers with the older file cached. -->
+  <script type="importmap">
+    {"imports": {
+      "three": "./vendor/three/three.module.js",
+      "three/addons/": "./vendor/three/addons/",
+      "./js/main.js": "./js/main.js?rev=highlands",
+      "./js/world/base.js": "./js/world/base.js?rev=highlands",
+      "./js/world/scatter.js": "./js/world/scatter.js?rev=highlands",
+      "./js/vehicles/loft.js": "./js/vehicles/loft.js?rev=wraparound-bumper"
+    }}
+  </script>
+  <link rel="manifest" href="./manifest.webmanifest" id="lh-manifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-title" content="Long Haul">
+  <script>
+    // iPhone / iPad: Long Haul only runs as a Home Screen app (full screen, no Safari bars, sound that keeps playing).
+    // In Safari it shows how to add it instead and never loads the game. iPadOS reports itself as a Mac with touch.
+    window.longHaulIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    window.longHaulInstalled = navigator.standalone === true || matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches;
+    window.longHaulGate = window.longHaulIOS && !window.longHaulInstalled;
+    if (window.longHaulIOS) document.getElementById("lh-manifest").href = "./manifest-ios.webmanifest";
+  </script>
   <meta name="theme-color" content="#0f0c09">
 </head>
 <body>
@@ -23,13 +58,44 @@
   <!-- Menus and overlay screens: rendered by js/ui/menus.js (menus.init / menus.show) -->
   <div id="menus" hidden></div>
 
-  <div id="splash" aria-label="X-ORBIT Studios presents Long Haul">
+  <div id="splash" aria-label="TopHat Interactive presents Long Haul">
     <div class="studio-first">
-      <img src="assets/branding/xorbit-studios.png" alt="X-ORBIT Studios" width="2172" height="724">
+      <img src="assets/branding/tophat-interactive.png" alt="TopHat Interactive" width="1200" height="328">
       <button id="studio-start" type="button">Click or press any key to start</button>
     </div>
+    <!-- After "start": the TopHat intro, then the seizure warning, then the legal notice, each fading in and out
+         (any key or click moves on); then the loading screen. Run by the script below. -->
+    <video class="intro-step intro-video" src="assets/video/tophat-intro.webm" preload="auto" playsinline aria-hidden="true"></video>
+    <section class="intro-step intro-card" id="intro-epilepsy" aria-labelledby="intro-epilepsy-title">
+      <h2 id="intro-epilepsy-title">Photosensitive seizure warning</h2>
+      <p>A very small number of people may have a seizure when exposed to certain images, including flashing lights or patterns that can appear in video games. Even people with no history of seizures or epilepsy may have an undiagnosed condition that can cause these seizures while playing.</p>
+      <p>If you or anyone in your family has an epileptic condition, talk to a doctor before playing. Stop playing at once and see a doctor if you have any of these symptoms: lightheadedness, changes in vision, eye or face twitching, jerking or shaking of the arms or legs, disorientation, confusion, or a moment's loss of awareness.</p>
+    </section>
+    <section class="intro-step intro-card intro-legal" id="intro-legal" aria-labelledby="intro-legal-title">
+      <h2 id="intro-legal-title">Long Haul: The Way Back</h2>
+      <p>&copy; 2026 TopHat Interactive LLC. All rights reserved.</p>
+      <p>Long Haul, TopHat Interactive and their logos are trademarks of TopHat Interactive LLC.</p>
+      <p>By playing, you agree to the TopHat Interactive Terms of Service (tophatinteractive.co/terms) and acknowledge the Privacy Policy (tophatinteractive.co/privacy).</p>
+      <p class="intro-small">This game uses three.js, &copy; three.js authors, under the MIT License. This is a work of fiction: any resemblance to real people, places or events is coincidental.</p>
+    </section>
+    <p class="intro-hint" aria-hidden="true"></p>
+  </div>
+  <div id="ios-gate" hidden>
+    <img src="assets/branding/long-haul-logo.png" alt="Long Haul">
+    <h1>Add Long Haul to your Home Screen to play</h1>
+    <ol>
+      <li>Tap <b>Share</b> <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7.5 7.5 12 3l4.5 4.5M7 11H5v10h14V11h-2"/></svg> in the browser toolbar (on iPhone it's at the bottom of Safari).</li>
+      <li>Scroll down and choose <b>Add to Home Screen</b>, then <b>Add</b>.</li>
+      <li>Open <b>Long Haul</b> from your Home Screen.</li>
+    </ol>
+    <p>It runs full screen there, keeps your saves, and plays best sideways.</p>
   </div>
   <script>
+    if (window.longHaulGate) {
+      document.getElementById("splash").remove();
+      document.getElementById("ios-gate").hidden = false;
+    }
+    if (matchMedia("(pointer: coarse)").matches && document.getElementById("studio-start")) document.getElementById("studio-start").textContent = "Tap to start";
     window.longHaulStart = new Promise(function (resolve) {
       var started = false;
       function start(event) {
@@ -39,24 +105,145 @@
         event.stopImmediatePropagation();
         window.removeEventListener("pointerdown", start, true);
         window.removeEventListener("keydown", start, true);
-        // Unlock music synchronously if game modules are ready.
-        window.dispatchEvent(new Event("longhaul-start-audio"));
+        // (The menu music waits for the intro: js/main.js starts it once this promise resolves.)
         var splash = document.getElementById("splash");
+        var video = splash.querySelector(".intro-video");
+        // Start the intro's sound inside this click, so browsers that only allow sound from a click or key still play it
+        // (silently: it's stopped again straight away, and the real playback starts after the logo has faded)
+        try {
+          video.volume = 0;
+          var p = video.play();
+          if (p && p.then) p.then(function () { if (!video.dataset.playing) { video.pause(); video.currentTime = 0; } }, function () {});
+        } catch (e) {}
         splash.classList.add("studio-finish");
         setTimeout(function () {
-          splash.remove();
-          resolve();
+          intro(splash).then(function () {
+            splash.remove();
+            resolve();
+          });
         }, matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 450);
       }
+
+      // ── The intro: video, seizure warning, legal notice ──
+      // Each step fades in, holds, and fades out; a key or click skips ahead once a step has been up for its minimum time.
+      function intro(splash) {
+        var still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+        var FADE = still ? 0 : 600;
+        var hint = splash.querySelector(".intro-hint");
+        var touch = matchMedia("(pointer: coarse)").matches;
+        var skip = null, skipAfter = 0;
+        function onSkip(event) {
+          if (event.type === "keydown" && (event.repeat || event.ctrlKey || event.metaKey || event.altKey || ["Tab", "Shift", "Control", "Alt", "Meta"].includes(event.key))) return;
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          if (skip && performance.now() >= skipAfter) { var s = skip; skip = null; s(); }
+        }
+        window.addEventListener("pointerdown", onSkip, true);
+        window.addEventListener("keydown", onSkip, true);
+        function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+        // Show el until done() resolves or the player skips (after minMs), then fade it out
+        function step(el, label, minMs, done) {
+          return new Promise(function (resolve) {
+            var finished = false;
+            function finish() {
+              if (finished) return;
+              finished = true; skip = null;
+              el.classList.remove("on"); hint.classList.remove("on");
+              wait(FADE).then(resolve);
+            }
+            el.classList.add("on");
+            hint.textContent = (touch ? "Tap to " : "Press any key to ") + label;
+            hint.classList.add("on");
+            skipAfter = performance.now() + minMs;
+            skip = finish;
+            done.then(finish);
+          });
+        }
+        var video = splash.querySelector(".intro-video");
+        var epilepsy = document.getElementById("intro-epilepsy");
+        var legal = document.getElementById("intro-legal");
+        var played = still ? Promise.resolve() : new Promise(function (resolve) {
+          // Ends when the video does, if it can't play, or after its length plus a margin, whichever comes first
+          var limit = setTimeout(resolve, ((Number.isFinite(video.duration) ? video.duration : 3) + 2) * 1000);
+          video.addEventListener("ended", resolve, { once: true });
+          video.addEventListener("error", resolve, { once: true });
+          video.dataset.playing = "1";
+          video.currentTime = 0;
+          video.volume = 1;
+          var p = video.play();
+          if (p && p.catch) p.catch(function () {
+            video.muted = true;                                   // no sound allowed here: play it silently instead
+            var q = video.play(); if (q && q.catch) q.catch(function () { clearTimeout(limit); resolve(); });
+          });
+        });
+        var first = still ? Promise.resolve() : step(video, "skip", 300, played).then(function () { video.pause(); });
+        return first
+          .then(function () { return step(epilepsy, "continue", 1500, wait(7000)); })
+          .then(function () { return step(legal, "continue", 800, wait(5000)); })
+          .then(function () {
+            window.removeEventListener("pointerdown", onSkip, true);
+            window.removeEventListener("keydown", onSkip, true);
+          });
+      }
+      if (window.longHaulGate) return;
       window.addEventListener("pointerdown", start, true);
       window.addEventListener("keydown", start, true);
     });
   </script>
   <!-- Shown until the modules have loaded; removed by menus.init -->
-  <div id="boot">Long Haul</div>
-  <noscript><div id="boot">Long Haul needs JavaScript.</div></noscript>
+  <div id="boot">
+    <div class="boot-panel">
+      <span>Long Haul</span>
+      <noscript><p>Long Haul needs JavaScript.</p></noscript>
+    </div>
+  </div>
+  <div id="boot-error" hidden>
+    <div class="boot-panel">
+      <p role="alert">Long Haul could not start. A required game component failed.</p>
+      <button type="button" id="boot-retry">Reload game</button>
+    </div>
+  </div>
+  <aside id="load-warning" aria-label="Asset loading errors" hidden>
+    <p id="load-warning-text" role="status"></p>
+    <button type="button" id="load-warning-dismiss" aria-label="Dismiss loading errors">×</button>
+  </aside>
 
-  <script type="module" src="js/main.js?startup=slow-loading-2"></script>
+  <script>
+    // The game itself loads only when it is allowed to run (see the iOS check in <head>)
+    if (!window.longHaulGate) {
+      const warning = document.getElementById("load-warning");
+      const warningText = document.getElementById("load-warning-text");
+      const failures = new Set();
+      window.longHaulLoadWarning = function (message, error) {
+        if (failures.has(message)) return;
+        failures.add(message);
+        console.warn(message, error || "");
+        warning.hidden = false;
+        warningText.textContent = failures.size > 1 ? `${message} (${failures.size} loading errors)` : message;
+      };
+      window.longHaulBootError = function (error) {
+        console.error("Long Haul startup failed", error);
+        document.getElementById("boot")?.remove();
+        document.getElementById("boot-error").hidden = false;
+      };
+      document.getElementById("load-warning-dismiss").addEventListener("click", function () {
+        warning.hidden = true;
+        failures.clear();
+      });
+      window.addEventListener("error", function (event) {
+        const asset = event.target;
+        if (asset instanceof HTMLImageElement && asset.getAttribute("src")) {
+          window.longHaulLoadWarning(`Image unavailable: ${asset.alt || asset.getAttribute("src").split("/").pop()}.`);
+        } else if (asset instanceof HTMLVideoElement) {
+          window.longHaulLoadWarning("The intro video could not load.");
+        }
+      }, true);
+      const introVideo = document.querySelector(".intro-video");
+      if (introVideo.error) window.longHaulLoadWarning("The intro video could not load.");
+      document.getElementById("boot-retry").addEventListener("click", function () { location.reload(); });
+      import("./js/main.js").catch(window.longHaulBootError);
+    } else document.getElementById("boot").remove();
+  </script>
   <script src="./install.js"></script>
 </body>
 </html>

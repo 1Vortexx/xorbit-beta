@@ -83,12 +83,21 @@ Fixed item type ids (all agents may reference these):
 - Supplies: `water` (0.5 L bottle), `waterjug` (4 L, qty), `beans`, `jerky`, `chips`, `soda`, `coffee`, `medkit`, `bandage`
 - Fluids: `fuelcan` (10 L, qty), `jerrycan` (20 L, qty), `oil` (1 L bottle, qty), `oiljug` (4 L, qty), `coolant` (4 L jug, qty)
 - Tools: `wrench` (needed to remove/install engine, battery, radiator), `jack` (jack + lug wrench, needed for wheels), `repairkit` (consumable, restores body/engine condition), `flashlight` (optional)
-- Parts: `engine_i6` (fits pickup + sedan), `engine_v8` (pickup only), `engine_i4` (sedan only), `battery` (universal),
-  `radiator` (universal), `wheel_16` (pickup), `wheel_14` (sedan)
+- Parts: engines `engine_i4s` `engine_i4` `engine_v6` `engine_i6` `engine_v8` `engine_bigblock` `engine_v12` `engine_diesel`
+  `engine_diesel_hd`; wheels `wheel_13` `wheel_14` `wheel_15` `wheel_15ww` `wheel_16` `wheel_16d` `wheel_16at` `wheel_225`;
+  `battery` and `radiator` (universal). Which engine and wheel fits what is not listed on the part: each vehicle names its
+  `engines` and `wheel` in `js/vehicles/roster.js`, and components.js fills each part's `fits` from that.
 
-Vehicle type ids: `pickup` (starter, recoverable), `poopmobile` (the pickup chassis with a photo skin from
-`textures/poopmobile/`, takes pickup parts via `def.fitsAs`; replaces the starter for 1 journey seed in 1000) and `sedan`
-(old four-door, recoverable).
+Vehicle type ids (catalogue: `js/vehicles/roster.js`, finished by defs.js): cars `sedan` `wagon` `taxi` `hatch` `fullsize`
+`police` `estate` `coupe` `meridian`; pickups and utilities `pickup` (starter) `poopmobile` `escort` `crewcab` `pickup4x4`
+`minitruck` `suv` `scout`; vans `van` `vanwindow` `medvan`; trucks `flatbed` `towtruck` `boxtruck` `watertruck` `bus` `semi`.
+Ids already in saves never change. Liveried variants (`taxi`, `police`, `escort`, `medvan`) take their base model's parts via
+`fitsAs`. World spawns ask for a pool, not a model: `sedan`, `pickup`, `heavy`, `driveway`, `townCar`, `townTruck`, `traffic`
+(`POOLS` in vehicles/index.js). `parkedType(pool, seed)` picks the model deterministically, with the Meridian 1 in 500.
+Body styles: `sedan` (three-box), `pickup` (cab + bed), `cab` (cab + rear module: box, stake, tank, wrecker, fifth wheel)
+and `wagon` (long roof: wagons, hatchbacks, utilities, vans and the bus). The shell is lofted in body.js, and the per-model
+parts (fronts, rear ends, modules, fenders, extras) are in kit.js. Rear openings are `def.rearDoor`: `trunk`, `tailgate`,
+`liftgate`, `rear` (barn doors), `rollup` or null.
 
 ## 5. Vehicles (vehicle agent provides)
 
@@ -104,7 +113,9 @@ export class Vehicles {
   // within range of any focus point. Unloading writes the record to ws.vehicles when the vehicle differs from its seed.
   sync(focusPoints /* Vector3[] */)
   step(dt, driven /* Vehicle|null */, input, env)  // fixed step: full physics for driven + moving vehicles, parked ones sleep
-  update(dt, env)                                   // per frame: mesh sync, animations (doors, gauges, wheels)
+  update(dt, env, alpha)                            // per frame: mesh sync, animations (doors, gauges, wheels); alpha =
+                                                    // fraction of a physics step since the last one – the mesh is drawn at
+                                                    // the interpolated pose (vehicle.renderPos / renderQuat / renderEye())
   flush()                                           // write every loaded, modified vehicle to ws.vehicles (before saving)
   dispose()
 }
@@ -321,6 +332,18 @@ discover`. Engine, tyres, wind, rain and interior filtering are driven every fra
 `setOptions({ lite })` / `setQuality` may change pixel ratio, shadow resolution/distance, draw distance of *decorative*
 instances, texture size and particle counts. It must not change terrain height, collider lists, spawns or sites.
 
+Auto picks Lite for weak devices (`perf.js`: Chromebooks, ≤4 GB, ≤2 cores, phones and tablets), when X-ORBIT asks,
+and for the rest of the session once a journey has run below 28 fps for 6 s in a row (`watchFrameRate` in main).
+
+### Touch (`js/touch.js`)
+
+On-screen controls for phones and tablets. They only ever call `input.js` (`touchDown(id, action)` / `touchUp(id)`,
+the analog `stick` {x, y} that `drive()` / `foot()` add to the keys, `touchLook(dx, dy)`), so nothing else knows a
+thumb pressed it. Shown while the input mode is drive / foot / photo and the last input was a touch (a key or mouse
+click hides them). Main feeds `touch.update(touchView())` every frame; foot context buttons come from the HUD action
+list (one per key, labelled with the action). While they show, `bindingLabel()` returns button names ("Key",
+"Recover") so prompts name what to tap. `css/touch.css` hides keyboard help and moves the HUD corners the thumbs cover.
+
 ## 13. Dev pages and tests
 
 Each agent keeps a small harness page in `dev/` that exercises its modules in isolation (mock what you do not own) and
@@ -536,3 +559,250 @@ stock.give({ money?, items?: [{ type, n }] }) // rewards: pockets first, else dr
   `threat`, `pursuit_alert`, `pursuit_end`, `barricade_hit`, `barrel_hit`, `punch`, `pay`, `npc_horn`, `tyre_skid`;
   existing `door_open/door_close/crank/engine_catch/engine_stop/crash` accept `pos`. `audio.update` additionally takes
   `others: [{ tel, dist }]` (≤ 2) for the engines of nearby NPC-driven vehicles.
+
+## 15. The earlier campaign (removed)
+
+The first story campaign, The Return Trip (Kit Vale and the Vale Garage), was removed from the game on 29 November
+2026: its chapter code (`js/campaign/index.js`, `state.js`, `script.js`, `chapter1-4.js`, `world2-4.js`, `kit.js`,
+`marker.js`), its generator (`tools/build-campaign.mjs`), its master script (`story/campaign/`), its tests and its menu
+entry are gone, and its saves (`longhaul-campaign-v1` and friends) are cleared on load (`js/save.js`). It is all in
+the repository history if it's ever needed.
+
+What survived, because The Way Back uses it:
+
+| File | Role |
+| --- | --- |
+| `js/campaign/mesh.js` | Shared box and material helpers for authored buildings and furniture |
+| `js/campaign/calendar.js` | `STORY_SEED` (the fixed world seed story journeys use, unchanged so Way Back saves keep their world), `weekday`, `nextWeekday` (day 1 = Monday) |
+
+The only story campaign is now The Way Back (section 16, `js/campaign/v2/`), saved in its own slot (`campaign2`,
+checkpoint `checkpoint2`). `js/main.js` builds the hooks it gets (`storyCtx`) directly.
+
+## 16. Replacement campaign specification: The Way Back (edition 2)
+
+The current replacement design follows Callum Reed (Cal), Grevyn, Tayla (Tay), TayJay (TayJ) and Riped.
+Graduation is 2089, collapse is 2091, main story is 2096. Cal is approximately 26, male and aroace;
+his bond with Grevyn is platonic. The Scatterballasian Regime is led by Grandpa Gucki and enforced by
+Gucki Troopers. Two distinct supernatural entities are involved: the culpable, guiding Road Force and
+the predatory evil force (working production name Dominion). Gucki Paste sustains Grevyn's damaged
+body while reinforcing control; her own Golghis research enables support without the same bond.
+Do not mix the previous campaign's characters, yellow-door plot or recordings into this edition.
+
+### Sources and implementation status
+
+| Source | Authority / use |
+|---|---|
+| `story/campaign-v2/00-production-bible.md` | Canon, timeline, relationships, exact frame-up, treatment rules, endings and recording constraints |
+| `story/campaign-v2/Long_Haul_Full_Campaign.md` | Complete principal narrative, 40 missions, 128 scenes, every spoken LH2 line and all ending branches |
+| `story/campaign-v2/campaign_data.json` | Structured mirror of that edition; not imported by the legacy runtime |
+| `story/campaign-v2/Dialogue_Recording_Manifest.csv` | Recording IDs, speakers, branch conditions, text, preceding cues and scene context |
+| `CAMPAIGN_IMPLEMENTATION.md` | Mission-by-mission build sheets, site layouts, stage predicates, camera tracks, object hints, lighting, score requests, save/recovery rules and acceptance checks |
+| `story/campaign-v2/HANDOFF.md` | Resume ledger; update actual implementation references and checks after each development session |
+
+The editable artifact source and polished master/per-role PDFs are in the user's
+`Documents/longhaul/scripts` package, with a reproducible generator and gender-organized actor files.
+The beta `story/campaign-v2/source/` mirror retains the narrative/design sources for repository-only handoff.
+The 43-hour route total is an untested design budget for active gameplay, not a guaranteed runtime or
+43 hours of dialogue. P01-P04 now have a playable first implementation; M01-M36 remain NOT_IMPLEMENTED.
+Merely generating documents, JSON or a journal entry does not make later missions playable.
+The Way Back is deployed with the game (section 17). There is no v1 save migration: the earlier campaign was removed and its saves are cleared (section 15).
+
+### Separation and versioning
+
+The Way Back saves to `longhaul-campaign-v2` and `longhaul-campaign-v2-checkpoint` (schema 2). The earlier
+campaign and its `longhaul-campaign-v1` saves are gone (section 15). The v2 loader validates the JSON and the LH2
+namespace. Never infer that similarly numbered missions in the old and new scripts are interchangeable.
+
+Implement pure data/state first, then authored sites, a cinematic sequencer, hints, lighting/score
+adapters and chapter worlds under `js/campaign/v2/`. The prologue modules now exist; later chapter
+worlds and the full ending system remain planned. Reuse `ChapterWorld`, targets, NPC animation, vehicle seats and pure-rule patterns
+where appropriate. Maintain objective latching, transactional rewards, persisted pending scenes,
+private evidence custody and world reconstruction before scene playback. Main remains the only
+fixed-step and camera owner; no chapter starts a competing animation loop.
+
+### Camera and discoverable-object contract
+
+Main now arbitrates cinematic ownership through the v2 adapter and `cinematics.js`; CameraRig
+continues to handle normal gameplay views. Future chapters must use the same ownership path. Shots follow actual player/vehicle transforms, use absolute coordinates
+under worldRoot, and are collision checked. Convert render-space hits with `toWorld()`. Store and
+restore cab/chase/foot mode, look, zoom, FOV, pointer-lock intent and motion preferences on completion,
+skip, abort, reload and menu interruption; reset chase smoothing on return.
+
+Each scene has authored follow, reaction, wide and object-focus instructions in its build sheet.
+Start forced tracks only when safely stationary and no immediate threat is active. Never take
+steering during a chase or choose a dialogue response through a camera cut. Minimum shot holds
+extend for dialogue completion. Reduced-motion uses stable equivalent views; reduced-flash removes
+lightning modulation while retaining threat information. Riped's fatal impact is non-graphic and
+fixed, and Grevyn's injurious fall is not replaced with a rescue animation that erases her injuries.
+
+An object-focused shot or hint does not collect evidence. Objects require real targets, unobstructed
+interaction and saved inspection facts. Hints progress from composition/diegetic labels to an
+optional voiced clue after 45 active-search seconds, then an on-request visible-object marker after
+another 45. Pause, dialogue and travel do not accrue search time. No through-wall spoilers or
+unearned culprit markers. Skip stops presentation, provides a factual recap and returns to unresolved
+choices; it never auto-consents, spends reserve or selects sacrifice.
+
+### Rescue, endings and audio contracts
+
+Preparation is visible and repairable. A verified planned rescue deterministically lets both survive;
+only an explicitly chosen emergency attempt uses chance. Edition 2 proposes a disclosed 65% emergency
+survival value, one persisted draw at commitment and no reroll on reload. Fatal transfer is a separate,
+cancelable confirmation: Cal dies, Grevyn survives with verified bodily support, Road Force is consumed.
+All completed severings consume Road Force, including emergency failure. After both survive, an honest
+conversation offers together or separate; no romance or hidden approval score chooses the outcome.
+Resource numbers, emergency probability, supporting names and site offsets are production decisions
+supplied by this draft and must be settled before recording lock.
+
+`CAMPAIGN_IMPLEMENTATION.md` defines reserve/capacitor recovery and all preconditions. Medical support
+is independent of field guidance. Grevyn remains severely injured after extraction and needs ongoing
+care. Grandpa's later confrontation kills him and fatally damages the evil force; its subsequent death
+never reverses the rescue result. Audience-only scenes do not automatically become Cal-known facts.
+
+The existing music module only supports menu/radio playlists. New campaign score cues are requests
+for original/owner-approved audio; no cue is claimed to exist or be licensed. Implement one score
+owner with dialogue ducking and silence fallback. Preserve voice/subtitle settings and recorded-take
+routing by edition. Keep new LH2 lines, branch filters and actor manifests synchronized. Every mission
+must survive absent audio, reload, scene skip, streaming and camera restoration before its handoff
+ledger status can become VERIFIED.
+
+### Implemented prologue runtime (22 November 2026)
+
+`js/campaign/v2/` implements P01-P04 behind Play → The Way Back. `data.js` validates the narrative JSON; `state.js` owns latching checks, evidence and scene queues; `objects.js` supplies 26 real inspection targets; `index.js` adapts main/journal/HUD/speech; `cinematics.js` owns safe camera tracks; `hints.js` manages active-search time and visible highlights; `lighting.js` reversibly stages time. `sites.js` creates Westhaven/Drywell and a Highway 9 corridor; `traffic.js` drives civilian cars with ordinary physics.
+
+Ground grading is opt-in via `world/authored.js`; terrain height/surface and rendered sampling agree. Main selects v1/v2 adapters explicitly; v2 uses `campaign2`/`checkpoint2` storage slots mapping to the documented v2 keys. Vehicles marked transient are excluded from save flushing/removal writes. Ambient drivers claim and attach to real seats at offscreen spawn; reseating/boarding holds the car stopped. Roads use InstancedMesh batches with local geometry; town colliders and targets are disposed on campaign end.
+
+The guide's original all-missions-NOT_IMPLEMENTED statements describe the initial plan. HANDOFF.md is the current status authority: prologue functional flow is automated-tested, bespoke cinematic acting/final art/manual target-device review remain, and M01-M36 have no gameplay rules yet. No v1 save migration or deployment occurred.
+
+### Authored opening and explicit scene gates
+
+`direction.js` defines the continuous 100-second opening, verified credits, all twelve scene entries, dates, actor marks and walk paths. `film.js` owns letterbox/credits/fades/title cards. `Cinematics.beginTrack` evaluates smooth poses; geographical cuts are hidden, and FOV/control restoration waits for fade-out. Chapter changes stage the next location under a three-second transition. `openingSeen`, `openingTime` and `transitionPending` are persisted in schema 2 without changing legacy slots.
+
+The P01.A school-door target is explicit; proximity alone cannot start it. Regular later scenes use their designated object actions; only closing beats following a deliberate user action auto-continue after a settling interval. Do not reinstate the broad arrival-radius trigger. Static buildings are instanced for rendering and registered as raycast occluders; separate absolute physics colliders, interaction meshes and the mutable blockade are retained. Residents have sidewalk paths and continue walking during the opening.
+
+
+### Detailed buildings and HUD inventory (local beta, 22 November 2026)
+
+`js/campaign/v2/buildings.js` owns walls with real cutouts, glazed windows, roofs, thresholds, interior partitions and building-local door IDs. `building-materials.js` caches shared procedural finishes. `furnishings.js` supplies type-specific interiors. `sites.js` keeps 28 building records and 82 hinged leaves, registers collision and shelter, positions two shared indoor lights and disposes all per-world resources. `clues.js` supplies permanent evidence fixtures plus stage-specific raycast proxies; use these instead of generic evidence podiums.
+
+`BuildingDoor` in `doors.js` registers its hinge as the actual interaction target. Both the visible hinge and an oriented box collider follow `amount` in [0,1]. Each proposed step checks people in the swing area; blocked steps wait. Paired leaves share a toggle. `PrologueState.doors[id] = {open, amount}` persists geometry and intent. Cinematic staging can open required doors under the film transition. Global static instancing skips dynamic/target ancestors; per-leaf instancing happens inside the hinge so handles, rails and glass remain part of the moving target.
+
+The gameplay HUD uses `hud-roadglass` in `css/hud.css`: actual needs, mission/encounter, time/weather/money, contextual actions and minimap state. Pockets are absent from the normal HUD DOM. `menus.inventory()` renders the same six `Pockets.view()` slots in a compact right drawer, retaining vehicle/journey tabs. Select, use, hands, stow and drop call normal runtime actions; 1–6 quick-item controls remain available. No save format change is required for this presentation.
+
+`ui/inventory-gesture.js` captures the current inventory binding before the menu's keyboard handler. A short press toggles; a press held >=300ms closes its newly opened drawer on release. A second press on an already latched drawer closes it. Ownership survives input `releaseAll()` and the switch to overlay mode. DOM event timestamps prevent queued dispatch from inflating physical hold duration. Typing and OS shortcuts are ignored; blur clears gesture ownership without resuming background gameplay. Touch retains the existing Inventory action. Film/input-locked scenes cannot open the drawer. `openOverlay` keeps the HUD undimmed only for inventory; other overlays retain their prior behavior.
+
+Meaningful regressions: `tests/inventory-gesture.test.mjs`, `tests/buildings-v2.test.mjs`, `tests/campaign-v2-world.test.mjs`, `tests/cinematics-v2.test.mjs`, `tests/traffic-v2.test.mjs`, touch input, item actions/player and save tests. See campaign-v2/HANDOFF.md for observed browser checks and performance limits.
+
+
+### Guided school conversations (23 November 2026)
+
+ `js/campaign/v2/school-tour.js` controls route waypoints, waiting, earshot and gameplay speech; `conversation.js` owns reading time and nickname events; `direction.js` owns seated compositions; `index.js` adapts actors, seats, HUD, scene entry and save progression. Ground and collision remain the existing authored-world system. No player auto-walk occurs during the guide legs.
+
+Each route opens only its needed nearby doors, waits for actual leaf clearance, and follows real NPC movement. At a gap over 6 m, Grevyn stops and looks back; she resumes below 3.5 m. Stationary conversation pauses out of earshot. The guide marker is quiet when she is close or showing the board. Enter can advance a spoken gameplay line without skipping a walk or completing an unvisited stop.
+
+`schoolTour` persists phase, last reached waypoint and gameplay line cursor. `conversation` persists seated scene ID and current line, repeating at most that line after reload. `introductions` persists each nickname reveal. Preserve existing A/B/C scene IDs, the six P01 fact IDs, the separate schema-2 save slots and legacy/free-roam saves. Required facts now record experienced events; they do not unlock from a timer independent of NPC/player arrival.
+
+P01's approximately 35-minute value elsewhere is an inherited design budget. The guided first-pass target is roughly 10–15 minutes plus optional exploration and voice-dependent pacing; it requires human playtesting. The 43-hour campaign budget remains untested. P01 dialogue from edition 2.0 is superseded for recording; other missions keep their existing text/IDs.
+
+Lighting/music: keep the warm readable school palette, window fill and steady practical lights; retain normal first-person camera control on guide legs. B uses the daylight courtyard group composition. The new-term time jump stays covered by a dated fade. Requested WINDOW score must remain low under speech; missing score falls back to silence. The supplied opening cue is unchanged.
+
+Acceptance: traverse every leg using the real NPC and static furniture collision; stop and rejoin; reload mid-walk and after the first nickname but before the second; verify pointing at the actual timetable; prove all six P01 facts and P02 handoff without inspect callbacks; verify Enter does not skip routes; test seated skip, camera restore, closed-door behavior and old-save compatibility. Record visual results and production limitations in HANDOFF.md.
+
+### Westhaven High campus rebuild (27 November 2026)
+
+The P01 school is no longer a `detailedBuilding` box. `js/campaign/v2/school/` builds the whole central Westhaven block
+(x ±65.5, z ±50.5, site-local) from the approved site plan (sheet A-1):
+
+- `layout.js` is the single source of truth: rooms, every door (`DOORS`, ids `${b.id}:${key}`; tour routes match
+  `:history`, `:entry:`, `:library`), windows, Room 9's seats (`room9Seats()`, ids `r{row}c{col}` + `window`/`grevyn`,
+  sitters face +z), the timetable, reception, the resource desk, the bench table, the east gate and 14:50 sign,
+  `OFFICE` staff spots and the tour `STOPS`. Move things here, not in the builders.
+- `pbr.js`: CC0 ambientCG surfaces in `assets/textures/pbr/<key>/{c,n,r}.jpg` (see `CREDITS.txt`), one material per
+  surface; neutral maps (block, stucco, vct, metal) take colour from vertex colours. `SIZE` is metres per repeat.
+- `kit.js`: the merging builder. `box/obox/cyl/sweep/poly` write into per-material/layer/64 m-cell buckets with metre
+  UVs, tint, grime and jitter; `decal()` draws printed matter into shared canvas atlases (paper and glow). `flush()`
+  makes one mesh per bucket; layers `ext` (shadows, occluder), `wall` (occluder), `int`, `glass`, `ground`.
+- `shell.js` (walls with cut openings, two-tone block, brick base, coping, clerestory, ceilings with troffers, roofs,
+  windows with blinds), `interiors.js` (every room), `props.js` (lockers, desks, chairs, boards, signs, safety kit),
+  `grounds.js` (surfaces, fences, planting, ramada, flagpole, marquee, bus stop, service yard, courts, gym, trees).
+- `index.js` `buildCampus(world)` returns the campus: `world.schoolBuilding` (doors, seats, windowSeat,
+  receptionMicLamp), `world.mapDoor`, `world.busSign`, and `update()` (a four-lamp interior light pool following the
+  camera, furniture hidden past ~85 m). Floors sit 14 mm above the pad's dirt layer (polygon offset).
+
+Town consequences: Westhaven's centre street stops at the front gate (school crossings at x ±7 and the corners); the
+diner, workshop and town hall stand across the front street turned to face it (`site.flip`, mirrored colliders in
+`buildings.js`, rotation-aware `BuildingDoor`); the Reeds' house is No. 13 on the north row. `streets.js TOWN_PLANS`,
+`pedestrian-paths.js pathsFor(i)` and the crowd/traffic code are per town (0 Westhaven, 1 Drywell — unchanged).
+`school-wings.js` now only staffs the office. Tests updated: buildings-v2 (27 buildings), crowd-v2 (per-town routes),
+school-tour-v2 (reception/greeting coordinates); all nine v2 suites pass.
+
+## 17. Deployment
+
+**Deploy after every update.** A change isn't finished when it's committed: push it, let it deploy, and check it on the
+live site. Every commit carries its own short changelog, and every deploy gets a line in the deploy log below.
+
+### Where things deploy
+
+| What | Address | Deploys from | How |
+| --- | --- | --- | --- |
+| The game | longhaul.tophatinteractive.co | GitHub `1Vortexx/long-haul` (private), `main` | Cloudflare Worker `long-haul`: build `sh tools/build-pages.sh`, deploy `npx wrangler deploy` (`wrangler.jsonc` publishes `dist/` only) |
+| TopHat account page | accounts.tophatinteractive.co | the same repo | Cloudflare Worker `tophat-accounts`: build `sh tools/build-accounts.sh`, deploy `npx wrangler deploy --config wrangler.accounts.jsonc` |
+| Studio site | tophatinteractive.co | GitHub `1Vortexx/tophat-site` | Cloudflare, no build step |
+| Database, sign-in emails, Manage account | Supabase project `ygszqdvsbeywztbgynsp` | `supabase/` in the repo | By hand: run the SQL, paste the email templates, deploy the `account-handoff` Edge Function |
+| Desktop installers | GitHub Releases | built separately | Upload to a release (each is over Cloudflare's 25 MB file limit) |
+
+Pushing to `main` deploys the game and the account page automatically, and posts the commit to the Discord server
+(`.github/workflows/discord-updates.yml`). Supabase never updates by itself: when anything in `supabase/` changes, apply
+it in the dashboard in the same session.
+
+The working copy is `xorbit-beta/longhaul`; it is copied into the repo before each commit, so make every edit there
+(`CHANGELOG.md` and these notes included). An edit made only in the repo is overwritten by the next copy:
+
+```sh
+rsync -a --delete --exclude=.git --exclude=.github --exclude=CREDITS.md --exclude=supabase --exclude=.DS_Store \
+  --exclude='download/downloads' --exclude=.gitignore --exclude=dist --exclude=dist-accounts \
+  ~/Documents/xorbit/xorbit-beta/longhaul/ ~/Documents/longhaul/long-haul/
+```
+
+Only files the game loads at runtime are published. A new top-level folder goes in `PUBLIC` in `tools/build-pages.sh`;
+a single file from a private folder (as `story/campaign-v2/campaign_data.json` is) goes in `RUNTIME_FILES`. Leaving one
+out fails quietly on the live site (The Way Back disappeared from the menu that way).
+
+### Every update
+
+1. Run the tests (`node --no-warnings --loader ./tools/three-loader.mjs tests/<name>.test.mjs`; `--import` does not register the loader, so every suite that uses Three.js fails with "Cannot find package 'three'") and try the change in the browser.
+2. Build locally (`sh tools/build-pages.sh /tmp/lh-dist`) when files were added, moved or removed.
+3. Copy into the repo (above) and commit. The commit message is a one-line summary, then the changelog: a few short
+   bullets saying what changed for players (or for us, if nothing player-facing changed).
+4. Add player-facing changes to the top section of `CHANGELOG.md`, and a line for every commit to the deploy log below.
+5. Push. Watch the Cloudflare build: the log should end with `Read N files from the assets directory …/dist`.
+6. Check it live, and apply any `supabase/` changes.
+
+### Deploy log
+
+Newest first. One line per commit: what it changed.
+
+| Date | Commit | Changelog |
+| --- | --- | --- |
+| 2026-12-18 | Long Haul build to beta.xorbit.org | Pushed the current working copy (everything since 2.4: TopHat branding and opening, The Way Back, Cal in free roam, convoy sync and vehicle sharing, parts knocked off in crashes, loose radiators, random free-roam vehicles) to the `xorbit-beta` GitHub Pages site. |
+| 2026-12-14 | Convoy engine sound | "st" carries rpm, load, throttle and the horn (sent at once); ghost trucks feed the "others" engine voices beside traffic and play npc_horn; riding along hears the host truck as the cab engine. |
+| 2026-12-14 | Convoy: use each other's vehicles | `convoy-share.js`: a member's ghost truck gets the normal vehicle targets with its changing methods proxied as "op"s to the owner (door, fluid, repair, install, remove, put, take, drive); the owner's game applies them, answers with give / deny / handover, and veh shows the result. Items crossing worlds get fresh ids; a handover moves the vehicle (and its cargo) out of the owner's world and save into the taker's. New `tests/convoy-share.test.mjs`. |
+| 2026-12-14 | Convoy sees everything; Cal | Convoy "veh" message (`convoy.js` vehState / Ghost.applyVeh): fitted parts, wheels, dents, lost parts (debris on every screen), loose radiator, doors, cargo; "st" adds brakes, engine running, reverse, wheel slip, engine condition and temperature (ghost trucks feed tyrefx and engine smoke), and the held item. Local damage to ghost trucks is skipped (`vehicle.ghost`). Free roam and convoy bodies are Cal (`body.js`, P01_CAST.CAL; people assets preload for free roam); driving pose anchors the hips to the seat. New `tests/convoy-sync.test.mjs`. |
+| 2026-12-14 | Crash breakage | Bumpers, headlamps, tail lamps and mirrors are separate meshes (`models.js` PB) and can come off in crashes (`breakage.js`), falling as debris (`debris.js`); a battered radiator can come off its mounts and leak coolant (drips, puddle, warning). Body repair refits parts; remove + refit the radiator stops the leak. Saved per vehicle (`lost`, `partDmg`, `radLoose`). New `tests/breakage.test.mjs`. |
+| 2026-12-14 | Random free-roam starter | A new free-roam journey starts you in a random vehicle: one of 20, everything but the box truck, water truck, school bus and semi (the Meridian and Poopmobile stay rare). Same seed, same vehicle. The story, the dev map and carried-over saves keep the Brazos. |
+| 2026-12-14 | Desktop 1.2.3 | Download page links to desktop 1.2.3 (GitHub release `long-haul-desktop-v1.2.3`): splash logo, fullscreen, Discord sign-in inside the app, loads longhaul.tophatinteractive.co. |
+| 2026-12-14 | Dev map + Discord status | The dev map is on the main menu of the live site for now (`js/devmap.js` DEV_AVAILABLE). Download page: a section on the desktop app's Discord status (setup, what's shared, examples) and a troubleshooting answer. |
+| 2026-12-14 | Beta sync | Latest beta: new music, PBR cliff textures, menu scene, engine sound worklet, tyre effects, volumetric light, desktop-app Discord status (`js/presence.js`, `js/desktop.js`). Download page: the desktop app now loads longhaul.tophatinteractive.co. |
+| 2026-11-29 | Changelog restored | `CHANGELOG.md`'s "Since v2.6" section is back (the previous copy into the repo had overwritten it). |
+| 2026-11-29 | `044257d` | This section: deploy after every update, the checklist, and this log. |
+| 2026-11-28 | `9ce6482` | `CHANGELOG.md`: everything since v2.6. |
+| 2026-11-28 | `1ebc89a` | Removed the earlier campaign, The Return Trip (Kit Vale); The Way Back is the only story. Old campaign saves are cleared. |
+| 2026-11-28 | `094b8fd` | The Way Back's script is published, so the campaign shows in the Play menu on the live site again. |
+| 2026-11-28 | `032b4dc` | New opening: TopHat intro film, seizure warning, copyright and terms notice. Menu music waits for the loading screen. |
+| 2026-11-28 | `1b6e1dc` | Cloudflare Workers config: publish `dist/` only, plus the accounts site's config. |
+| 2026-11-28 | `8062892` | Account page moved to accounts.tophatinteractive.co, with sign-in handoff from the game; TopHat branding in game. |
+| 2026-11-28 | `50f1432` | TopHat accounts (email or Discord), unique vehicle faces, opening doors, Cloudflare hosting setup. |
+| 2026-11-28 | `e6a8b83` | Vehicles: smooth body panels, clear-coat paint, chrome, glass, lamp reflectors, contact shadows. |
+| 2026-11-28 | `ebd50dd` | Long Haul v2.6, The Way Back: the game synced from xorbit-beta. |
+| 2026-11-22 | `a9290ca` | Credits list from the Long Haul Discord server roles. |
+| 2026-11-22 | `4cad595` | Repo updates are posted to Discord. |
+| 2026-11-22 | `61813b0` | First import of the game from xorbit-beta. |

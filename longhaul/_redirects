@@ -1,0 +1,5 @@
+# Cloudflare Pages (longhaul.tophatinteractive.co). The account page moved to accounts.tophatinteractive.co: forward
+# old links, one-time codes included.
+/account      https://accounts.tophatinteractive.co/          301
+/account/     https://accounts.tophatinteractive.co/          301
+/account/*    https://accounts.tophatinteractive.co/:splat    301

@@ -1,0 +1,22 @@
+<!doctype html><html><head><meta charset="utf-8"><script type="importmap">{"imports":{"three":"../vendor/three/three.module.js","three/addons/":"../vendor/three/addons/"}}</script></head>
+<body><pre id="out">…</pre><script type="module">
+import * as THREE from "three";
+import { preparePeople, CLIPS, MANNEQUIN_PELVIS, BASES } from "../js/people/assets.js";
+import { buildPerson } from "../js/people/build.js";
+import * as CORE from "../js/people/cast/core.js";
+await preparePeople();
+const out = { mann: MANNEQUIN_PELVIS.toArray() };
+for (const d of [CORE.CAL, CORE.GREVYN]) {
+  const p = buildPerson(d); const r = p.bones.root;
+  out[d.id] = { pelvisRest: p.pelvisRest.toArray(), ratio: p.pelvisRatio, root: [r.position.toArray(), r.quaternion.toArray(), r.scale.toArray()], scale: p.scale, Ey: p.L.E.y };
+}
+for (const d of [CORE.CAL, CORE.GREVYN]) { const p = buildPerson(d); const m = new THREE.AnimationMixer(p.group); m.clipAction(CLIPS.get("Idle_Loop")).play(); m.update(0.5);
+  const mm = (tag) => { p.group.updateMatrixWorld(true); const v = new THREE.Vector3(); let lo = 1e9, hi = -1e9; for (let i = 0; i < p.body.geometry.attributes.position.count; i += 7) { p.body.getVertexPosition(i, v); p.body.localToWorld(v); lo = Math.min(lo, v.y); hi = Math.max(hi, v.y); } out[d.id + "_" + tag] = [lo, hi]; };
+  const { fixPelvis } = await import("../js/people/build.js"); mm("raw"); m.setTime(0); mm("t0"); m.update(0.5); fixPelvis(p); p.group.updateMatrixWorld(true); mm("fixed");
+  const w = (n) => p.bones[n].getWorldPosition(new THREE.Vector3()).toArray().map(x => +x.toFixed(3));
+  out[d.id + "_anim"] = { pelvis: w("pelvis"), foot: w("foot_l"), head: w("Head"), root: w("root"), rootQ: p.bones.root.quaternion.toArray().map(x=>+x.toFixed(3)), pelvisLocal: p.bones.pelvis.position.toArray() }; }
+const tr = CLIPS.get("Idle_Loop").tracks.find(t => t.name === "pelvis.position");
+out.idlePelvis0 = Array.from(tr.values.slice(0, 3));
+out.baseRootWorld = BASES.m.bones[0].pos.toArray().concat(BASES.m.bones[0].scale.toArray());
+document.querySelector("#out").textContent = JSON.stringify(out);
+</script></body></html>

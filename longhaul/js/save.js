@@ -5,6 +5,15 @@
 const KEY = "longhaul-save-v3";
 const KEY_V2 = "longhaul-save-v2";
 const BACKUP = "longhaul-save-backup";
+// The Way Back keeps its own slot (and a checkpoint), so it never replaces a free-roam journey or the other way round
+// ("campaign2" / "checkpoint2"). The earlier campaign, The Return Trip, was removed: its saves are cleared below.
+const OLD_CAMPAIGN_KEYS = ["longhaul-campaign-v1", "longhaul-campaign-backup", "longhaul-campaign-checkpoint"];
+// Free roam has three slots: "1" (null) keeps the original key – and is the journey that syncs to the TopHat account –
+// "2" and "3" have their own. A convoy journey ("convoy") is kept apart from all of them, so playing with friends never
+// touches a singleplayer journey.
+export const SLOTS = ["1", "2", "3"];
+const SLOT_KEYS = { 2: "longhaul-save-slot2", 3: "longhaul-save-slot3", convoy: "longhaul-save-convoy" };
+const slotKey = (slot) => (slot === "campaign2" ? "longhaul-campaign-v2" : slot === "checkpoint2" ? "longhaul-campaign-v2-checkpoint" : SLOT_KEYS[slot] || KEY);
 export const SAVE_VERSION = 4;
 
 let store = null;
@@ -15,6 +24,7 @@ export function setStorage(s) { store = s; }
 const get = (k) => { try { return store ? store.getItem(k) : null; } catch (e) { return null; } };
 const set = (k, v) => { try { if (!store) return false; store.setItem(k, v); return true; } catch (e) { return false; } };
 const del = (k) => { try { store && store.removeItem(k); } catch (e) {} };
+for (const k of OLD_CAMPAIGN_KEYS) del(k);           // The Return Trip's saves: that campaign is no longer in the game
 
 const isNum = (v) => typeof v === "number" && isFinite(v);
 
@@ -49,21 +59,24 @@ export function migrateV2(d) {
 
 // → { save, error }  error: null | "corrupt" | "newer" | "unavailable"
 // A save that cannot be read is never deleted: it is copied to a backup key and reported.
-export function loadSave() {
+export function loadSave(slot) {
   if (!store) return { save: null, error: "unavailable" };
-  const raw = get(KEY);
+  if (slot === "campaign2" || slot === "checkpoint2") return loadCampaign(slotKey(slot), slot);
+  const key = slotKey(slot), legacy = key === KEY;      // only slot 1 picks up a journey from an older version
+  const raw = get(key);
   if (raw) {
     try {
       const d = JSON.parse(raw);
       if (valid(d)) return { save: migrateV3(d), error: null };
       if (d && d.v > SAVE_VERSION) return { save: null, error: "newer" };
-      set(BACKUP, raw);
+      set(legacy ? BACKUP : key + "-backup", raw);
       return { save: null, error: "corrupt" };
     } catch (e) {
-      set(BACKUP, raw);
+      set(legacy ? BACKUP : key + "-backup", raw);
       return { save: null, error: "corrupt" };
     }
   }
+  if (!legacy) return { save: null, error: null };
   const old = get(KEY_V2);
   if (old) {
     try {
@@ -76,20 +89,35 @@ export function loadSave() {
   return { save: null, error: null };
 }
 
+function loadCampaign(key, slot) {
+  const raw = get(key);
+  if (!raw) return { save: null, error: null };
+  try {
+    const d = JSON.parse(raw);
+    if (valid(d) && d.campaign && d.campaign.schema === 2) return { save: d, error: null };
+    if (d && d.v > SAVE_VERSION) return { save: null, error: "newer" };
+  } catch (e) {}
+  set(key + "-backup", raw);
+  return { save: null, error: "corrupt" };
+}
+
 // A journey from somewhere else (the X-ORBIT account): the same checks as a local save → save | null
 export function checkSave(d) {
   return d && typeof d === "object" && valid(d) ? migrateV3(d) : null;
 }
 
 // Returns true when the save reached storage
-export function writeSave(data) {
+export function writeSave(data, slot) {
   let json;
   try { json = JSON.stringify(Object.assign({ v: SAVE_VERSION, at: Date.now() }, data)); } catch (e) { return false; }
-  return set(KEY, json);
+  return set(slotKey(slot), json);
 }
 
 // Starting a new journey: the old one (any version) is removed
-export function clearSave() { del(KEY); del(KEY_V2); del("longhaul-save-v1"); }
+export function clearSave(slot) {
+  if (slot && slot !== "1") { del(slotKey(slot)); return; }
+  del(KEY); del(KEY_V2); del("longhaul-save-v1");
+}
 
 // What the main menu shows about a save
 export function previewOf(save) {
@@ -98,6 +126,7 @@ export function previewOf(save) {
     day: save.day, diff: save.diff, distance: (save.stats && save.stats.distance) || 0,
     vehicle: save.vehicleName || (save.migrated ? "Pickup (journey from an older version)" : "Pickup"),
     at: save.at, migrated: !!save.migrated,
+    ...(save.campaign ? { mission: save.campaign.mission } : {}),
   };
 }
 
@@ -106,7 +135,7 @@ const PREFS = "longhaul-prefs";
 export const PREF_DEFAULTS = {
   quality: "auto", fov: 70, camMotion: 1, camera: "cab", chaseZoom: 1, sens: 1, invertY: false,
   units: "km", gearbox: "auto",
-  vol: { master: 0.8, music: 0.6, sfx: 0.8, ambience: 0.7, voice: 1 }, muted: false, radio: true, voiceMode: "open",
+  vol: { master: 0.8, music: 0.6, radio: 1, sfx: 0.8, ambience: 0.7, voice: 1, speech: 1 }, muted: false, radio: true, radioSource: "music", voiceMode: "open",
   hud: { scale: 1, opacity: 1, show: "full", critical: true, help: true },
   a11y: { reduceMotion: false, highContrast: false },
 };
@@ -131,6 +160,10 @@ export function loadPrefs() {
   if (!["auto", "high", "lite"].includes(p.quality)) p.quality = "auto";
   if (!["cab", "chase"].includes(p.camera)) p.camera = "cab";
   if (!["open", "ptt"].includes(p.voiceMode)) p.voiceMode = "open";
+  // Live radio (main.js cleans these again through radio-live.js before using them)
+  if (!["music", "live"].includes(p.radioSource)) p.radioSource = "music";
+  p.radioLive = raw.radioLive && typeof raw.radioLive === "object" && !Array.isArray(raw.radioLive) ? raw.radioLive : null;
+  p.radioFavs = Array.isArray(raw.radioFavs) ? raw.radioFavs.slice(0, 30) : [];
   if (!["km", "mi"].includes(p.units)) p.units = "km";
   if (!["auto", "manual"].includes(p.gearbox)) p.gearbox = "auto";
   if (!["full", "minimal", "off"].includes(p.hud.show)) p.hud.show = "full";

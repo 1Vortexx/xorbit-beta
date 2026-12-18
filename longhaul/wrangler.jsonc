@@ -1,0 +1,14 @@
+// Cloudflare Workers static assets: longhaul.tophatinteractive.co (the Worker "long-haul", built from GitHub)
+//   Build command: sh tools/build-pages.sh      Deploy command: npx wrangler deploy
+// Only dist/ is published (the build copies the game's runtime files there): story/, supabase/, tests/, dev/ and tools/
+// stay private. _headers and _redirects in dist/ are applied as usual.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "long-haul",
+  "compatibility_date": "2026-11-27",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "404-page",
+    "html_handling": "auto-trailing-slash"
+  }
+}

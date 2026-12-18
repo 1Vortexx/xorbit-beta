@@ -1,0 +1,72 @@
+<!doctype html><html><head><meta charset="utf-8"><script type="importmap">{"imports":{"three":"../vendor/three/three.module.js","three/addons/":"../vendor/three/addons/"}}</script></head>
+<body><pre id="out">…</pre><script type="module">
+// Clipping audit: steps a person through gaits and poses and counts garment vertices that sink into the body
+// (or into the garment layer beneath), by body region. ?who=cal
+import * as THREE from "three";
+import { preparePeople } from "../js/people/assets.js";
+import { buildPerson } from "../js/people/build.js";
+import { addGarment, bodyFrame, dress } from "../js/people/garments.js";
+import { Motion } from "../js/people/motion.js";
+import { wear } from "../js/people/details.js";
+import * as CORE from "../js/people/cast/core.js";
+import { P01_CAST } from "../js/people/cast/p01.js";
+await preparePeople();
+const q = new URLSearchParams(location.search);
+const school = q.get("cast") === "p01";
+const def = (school ? Object.fromEntries(Object.values(P01_CAST).map(d => [d.id, d])) : { cal: CORE.CAL, grevyn: CORE.GREVYN })[q.get("who") || "cal"];
+const p = buildPerson(def);
+wear(p, def.outfits[Object.keys(def.outfits)[0]]());
+const m = new Motion(p, school ? { ...def.motion, seed: 3 } : {});
+const F = bodyFrame(p), PART = F.order;
+const body = p.body, bp = p.bodyPos, bn = p.bodyNormals, W = p.base.body.weld;
+// a body vertex for every welded id
+const bodyVert = new Int32Array(p.base.body.nWeld).fill(-1); for (let i = 0; i < W.length; i++) if (bodyVert[W[i]] < 0) bodyVert[W[i]] = i;
+const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), d = new THREE.Vector3();
+const report = {};
+const poses = [["idle", { speed: 0 }], ["walk", { speed: 1.4 }], ["jog", { speed: 3.1 }], ["sprint", { speed: 5.8 }], ["sit", { mode: "sit" }], ["drive", { mode: "drive" }], ["talk", { speed: 0, talk: 0.8 }], ["sitTalk", { mode: "sit", talk: 0.8 }]];
+for (const [name, st] of poses) {
+  const r = report[name] = {};
+  for (let i = 0; i < 90; i++) m.update(1 / 60, st);
+  for (let s = 0; s < 12; s++) {
+    for (let i = 0; i < 6; i++) m.update(1 / 60, st);
+    p.group.updateMatrixWorld(true);
+    for (const g of p.garments) {
+      const G = g.geometry, idx = G.index.array, used = new Set(idx), at = g.userData.bodyAt;
+      let bad = 0; const byPart = {};
+      for (const k of used) {
+        if (at[k] < 0) continue; const bi = bodyVert[at[k]]; if (bi < 0) continue;
+        g.getVertexPosition(k, a);                                 // skinned garment point (mesh space = group space)
+        a.fromArray(bp, bi * 3); body.applyBoneTransform(bi, a);   // skinned body point
+        b.fromArray(bp, bi * 3).addScaledVector(c.fromArray(bn, bi * 3), 0.01); body.applyBoneTransform(bi, b);
+        b.sub(a).normalize();
+        g.getVertexPosition(k, d);
+        const gap = d.sub(a).dot(b);
+        if (gap < 0.0015 * (g.userData.layer + 1)) { bad++; const pn = PART[F.part[bi]]; byPart[pn] = (byPart[pn] || 0) + 1; }
+      }
+      // against each lower layer at the same body place
+      for (const u of p.garments) {
+        if (u === g || u.userData.layer >= g.userData.layer) continue;
+        const uAt = u.userData.uMap || (u.userData.uMap = (() => { const mp = new Map(); const ia = u.geometry.index.array; for (const k2 of ia) if (!mp.has(u.userData.bodyAt[k2])) mp.set(u.userData.bodyAt[k2], k2); return mp; })());
+        let lb = 0; const lp = {};
+        for (const k of used) {
+          if (at[k] < 0) continue; const k2 = uAt.get(at[k]); if (k2 === undefined) continue;
+          if (at[k] < 0) continue; const bi = bodyVert[at[k]]; if (bi < 0) continue;
+          a.fromArray(bp, bi * 3); body.applyBoneTransform(bi, a);
+          b.fromArray(bp, bi * 3).addScaledVector(c.fromArray(bn, bi * 3), 0.01); body.applyBoneTransform(bi, b); b.sub(a).normalize();
+          g.getVertexPosition(k, d); u.getVertexPosition(k2, c);
+          if (d.sub(c).dot(b) < 0.001) { lb++; const pn = PART[F.part[bi]]; lp[pn] = (lp[pn] || 0) + 1; }
+        }
+        const key2 = g.name.replace("garment:", "") + ">" + u.name.replace("garment:", "");
+        r[key2] = r[key2] || { bad: 0, of: used.size, parts: {} };
+        r[key2].bad = Math.max(r[key2].bad, lb);
+        for (const [k3, v] of Object.entries(lp)) r[key2].parts[k3] = Math.max(r[key2].parts[k3] || 0, v);
+      }
+      const key = g.name.replace("garment:", "");
+      r[key] = r[key] || { bad: 0, of: used.size, parts: {} };
+      r[key].bad = Math.max(r[key].bad, bad);
+      for (const [k2, v] of Object.entries(byPart)) r[key].parts[k2] = Math.max(r[key].parts[k2] || 0, v);
+    }
+  }
+}
+document.querySelector("#out").textContent = JSON.stringify(report);
+</script></body></html>

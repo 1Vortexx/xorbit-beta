@@ -1,6 +1,11 @@
 // Long Haul – procedural textures and shared materials. Everything is created lazily by prepareTextures()
 // (called from World prepare()); nothing touches the DOM at import.
 import * as THREE from "three";
+import { applyRoadProjection, roadWetness, townAsphalt } from "./road-finish.js";
+import { surfaceMap } from "../surfaces.js";
+import { foliageTexture } from "./foliage.js";
+import { applyLandscapeMaterial } from "./terrain-material.js";
+export { roadWetness } from "./road-finish.js";
 
 export const M = {};        // shared materials by id
 export const TEX = {};      // shared textures
@@ -104,6 +109,13 @@ const RECIPES = [
     const rust = 1 - 0.4 * ss(0.5, 0.8, n), streak = 1 - 0.2 * fbm(u * 3, v * 0.3, 8, 3, 13);
     return g3((0.72 + rid * 0.2 + r2 * 0.08) * rust * streak, rid * 0.8 + r2 * 0.1);
   }, { normal: 3.0 })],
+  ["drum", () => gen(256, (u, v) => {
+    const damp = fbm(u * 3, v, 8, 4, 851);
+    const oxidation = ss(.43, .77, damp + fbm(u * 2, v, 8, 4, 341) * .17);
+    const scratches = h2((u * 256) | 0, (v * 256) | 0, 441);
+    const height = damp * .48 - oxidation * .36 + scratches * .08;
+    return [0.80 - oxidation * .26, 0.78 - oxidation * .43, 0.75 - oxidation * .46, height];
+  }, { normal: 2.9 })],
   ["concrete", () => gen(256, (u, v) => {
     const n = fbm(u, v, 4, 5, 14), f = h2((u * 256) | 0, (v * 256) | 0, 15), cr = 1;
     const stain = 1 - 0.1 * ss(0.5, 0.75, fbm(u, v, 2, 3, 17));
@@ -131,6 +143,14 @@ const RECIPES = [
     return g3((0.46 + n * 0.18 + (f - 0.5) * 0.12) * cr * oil, f * 0.5 + n * 0.3 - (1 - cr));
   }, { normal: 2.0, draw: (g, w, h) => strokeCracks(g, w, h, 7, 91, 0.6) })],
   ["bark", () => gen(128, (u, v) => { const n = fbm(u * 2, v * 0.5, 8, 4, 31); return g3(0.6 + n * 0.4, n); }, { normal: 3 })],
+  ["polewood", () => gen(256, (u, v) => {
+    const bend = 0.012 * Math.sin(v * Math.PI * 2);
+    const grain = fbm((u + bend) * 8, v, 8, 3, 311);
+    const fibre = fbm(u * 16, v, 4, 4, 76);
+    const splits = ss(0.67, 0.78, fbm((u + bend) * 14, v, 4, 3, 59));
+    const height = grain * 0.5 + fibre * 0.25 - splits * 0.34;
+    return [0.64 + height * 0.44, 0.61 + height * 0.45, 0.56 + height * 0.45, height];
+  }, { normal: 2.8 })],
   ["cactus", () => gen(128, (u, v) => {
     const rib = Math.abs(Math.sin(u * 3.14159 * 10)), n = fbm(u, v, 4, 3, 32), sp = rib < 0.14 && ((v * 40) % 1) < 0.25 ? 1.35 : 1;
     return g3((0.62 + rib * 0.3 + n * 0.1) * sp, rib);
@@ -186,15 +206,38 @@ function roadTexture() {
   return t;
 }
 
+function streetWear() {
+  const size = 512, c = canvas(size, size), g = c.getContext("2d");
+  const data = g.createImageData(size, size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = x / size, v = y / size, i = (y * size + x) * 4;
+      const tone = 150 + fbm(u, v, 8, 4, 927) * 79 + (h2(x, y, 306) - 0.5) * 18;
+      data.data.set([tone, tone, tone, 255], i);
+    }
+  }
+  g.putImageData(data, 0, 0);
+  strokeCracks(g, size, size, 26, 52827, 0.77, 1.35);
+  const texture = new THREE.CanvasTexture(c);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.anisotropy = 8;
+  return texture;
+}
+
 // Alpha-tested plant cards
 function cardTexture(kind) {
   const c = canvas(128, 128), g = c.getContext("2d");
   const r = (i) => h2(i, 5, kind === "grass" ? 61 : 62);
   if (kind === "grass") {
-    for (let i = 0; i < 46; i++) {
-      const x = 64 + (r(i) - 0.5) * 70, lean = (r(i + 100) - 0.5) * 70, hgt = 50 + r(i + 200) * 70, v = 150 + r(i + 300) * 80;
-      g.strokeStyle = `rgb(${v},${v * 0.86},${v * 0.52})`; g.lineWidth = 1.6 + r(i + 400) * 1.6;
-      g.beginPath(); g.moveTo(x, 128); g.quadraticCurveTo(x + lean * 0.3, 128 - hgt * 0.6, x + lean, 128 - hgt); g.stroke();
+    for (let i = 0; i < 65; i++) {
+      const x = 64 + (r(i) - 0.5) * 49, lean = (r(i + 100) - 0.5) * 106, hgt = 26 + r(i + 200) * 93, v = 120 + r(i + 300) * 100;
+      const tipX = Math.max(2, Math.min(126, x + lean)), tipY = 128 - hgt, w = 0.65 + r(i + 400) * 1.4;
+      g.fillStyle = `rgb(${v},${v * 0.87},${v * 0.57})`;
+      g.beginPath();
+      g.moveTo(x - w, 128);
+      g.quadraticCurveTo(x + lean * 0.12 - w, tipY + hgt * 0.29, tipX, tipY);
+      g.quadraticCurveTo(x + lean * 0.17 + w, tipY + hgt * 0.32, x + w, 128);
+      g.fill();
     }
   } else {
     // twiggy bush: branching strokes with small leaves
@@ -255,15 +298,19 @@ export function signAtlasTexture(signs, size = 1024) {
 const std = (o) => new THREE.MeshStandardMaterial({ vertexColors: true, ...o });
 function buildMaterials() {
   const T = TEX, ns = (v) => new THREE.Vector2(v, v);
-  M.plaster = std({ map: T.plaster.map, normalMap: T.plaster.normalMap, normalScale: ns(0.7), roughness: 0.93 });
+  M.plaster = std({ map: surfaceMap("stucco", "c"), normalMap: surfaceMap("stucco", "n"), normalScale: ns(0.74), roughness: 0.93 });
   M.wood = std({ map: T.wood.map, normalMap: T.wood.normalMap, normalScale: ns(0.9), roughness: 0.88 });
   M.metal = std({ map: T.metal.map, normalMap: T.metal.normalMap, normalScale: ns(0.9), roughness: 0.62, metalness: 0.45 });
+  M.drum = std({ name: "Oxidized barrel steel", map: T.drum.map, normalMap: T.drum.normalMap,
+    normalScale: ns(1.0), roughness: 0.88, metalness: 0.25 });
   M.roof = std({ map: T.metal.map, normalMap: T.metal.normalMap, normalScale: ns(1), roughness: 0.66, metalness: 0.35, side: THREE.DoubleSide });
   M.concrete = std({ map: T.concrete.map, normalMap: T.concrete.normalMap, normalScale: ns(0.8), roughness: 0.95 });
   M.smooth = std({ map: T.smooth.map, normalMap: T.smooth.normalMap, normalScale: ns(0.3), roughness: 0.55, metalness: 0.1 });
   M.fabric = std({ map: T.fabric.map, normalMap: T.fabric.normalMap, roughness: 1, side: THREE.DoubleSide });
-  M.rubber = std({ roughness: 0.95 });
+  M.rubber = std({ normalMap: surfaceMap("rubber", "n"), normalScale: ns(0.52), roughness: 0.95 });
   M.rock = std({ map: T.rock.map, normalMap: T.rock.normalMap, normalScale: ns(1.2), roughness: 0.96 });
+  M.scree = std({ name: "Fractured sandstone", map: surfaceMap("cliff", "c"), normalMap: surfaceMap("cliff", "n"),
+    normalScale: ns(0.84), roughnessMap: surfaceMap("cliff", "arm"), roughness: 0.94 });
   M.tile = std({ map: T.tile.map, normalMap: T.tile.normalMap, normalScale: ns(0.4), roughness: 0.5 });
   M.glass = std({ color: 0xffffff, roughness: 0.12, metalness: 0.2, transparent: true, opacity: 0.2, depthWrite: false, side: THREE.DoubleSide });
   M.glow = new THREE.MeshBasicMaterial({ vertexColors: true });
@@ -272,15 +319,67 @@ function buildMaterials() {
   M.pick = new THREE.MeshBasicMaterial({ visible: false });
   // ground
   M.terrain = std({ map: T.sand.map, normalMap: T.sand.normalMap, normalScale: ns(0.9), roughness: 0.97 });
+  M.fieldGrass = std({ map: surfaceMap("grass", "c"), normalMap: surfaceMap("grass", "n"), roughness: 0.96 });
+  M.freeTerrain = applyLandscapeMaterial(M.terrain.clone(), M.fieldGrass.map);
   M.far = std({ roughness: 1 });
+  M.freeFar = applyLandscapeMaterial(M.far.clone(), null, true);
   const po = { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 };
-  M.road = new THREE.MeshStandardMaterial({ map: T.road.map, normalMap: T.road.normalMap, normalScale: ns(0.8), roughness: 0.86, transparent: true, depthWrite: false, ...po });
+  M.road = new THREE.MeshStandardMaterial({ name: "Streamed highway", map: T.road.map, normalMap: T.road.normalMap, normalScale: ns(0.52), roughness: 0.86, transparent: true, depthWrite: false, ...po });
+  M.road.onBeforeCompile = (shader) => {
+    applyRoadProjection(shader);
+    shader.uniforms.roadWetness = roadWetness;
+    shader.uniforms.asphaltGrain = { value: surfaceMap("asphalt", "c") };
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <roughnessmap_pars_fragment>", "#include <roughnessmap_pars_fragment>\nuniform float roadWetness;\nuniform sampler2D asphaltGrain;")
+      .replace("#include <roughnessmap_fragment>", `#include <roughnessmap_fragment>
+        // Continuous at road UV wraps. Broad shallow patches are smoother than worn asphalt.
+        vec2 roadUV = vMapUv;
+        float patches = sin(roadUV.x * 18.0 + sin(roadUV.y * 6.28319) * 2.0)
+          * cos(roadUV.y * 18.84956 - roadUV.x * 9.0);
+        float asphalt = 1.0 - smoothstep(0.256, 0.295, abs(roadUV.x - 0.5));
+        float grain = texture2D(asphaltGrain, vRoadPoint / 5.0).r;
+        diffuseColor.rgb *= mix(1.0, 0.91 + grain * 0.90, asphalt);
+        float wet = roadWetness * asphalt;
+        roughnessFactor = mix(roughnessFactor, 0.39 - smoothstep(0.12, 0.72, patches) * 0.25, wet);
+        diffuseColor.rgb *= 1.0 - 0.33 * wet;
+      `);
+  };
+  M.townRoad = townAsphalt(T.streetWear);
+  M.sidewalk = new THREE.MeshStandardMaterial({
+    name: "Weathered concrete sidewalk", color: 0xc0b7a9, map: T.concrete.map, normalMap: T.concrete.normalMap,
+    normalScale: ns(0.55), roughness: 0.94,
+  });
+  M.sidewalk.userData.shared = true;
+  M.sidewalk.onBeforeCompile = shader => {
+    applyRoadProjection(shader, 4);
+    shader.fragmentShader = shader.fragmentShader.replace("#include <map_fragment>", `#include <map_fragment>
+      vec2 cell = fract(vRoadPoint / 2.5);
+      vec2 distanceToJoint = min(cell, 1.0 - cell);
+      vec2 joint = smoothstep(vec2(0.004), vec2(0.012) + fwidth(vRoadPoint / 2.5), distanceToJoint);
+      diffuseColor.rgb *= mix(0.52, 1.0, min(joint.x, joint.y));
+    `);
+  };
   M.farRoad = new THREE.MeshStandardMaterial({ color: 0x2b2b2e, roughness: 0.9, ...po });
   const patch = (t, col) => new THREE.MeshStandardMaterial({ map: t.map, normalMap: t.normalMap, color: col, roughness: 0.93, vertexColors: true, transparent: true, depthWrite: false, ...po, polygonOffsetFactor: -1.5, polygonOffsetUnits: -3 });
   M.patch = { concrete: patch(T.concrete, 0xb9b2a4), asphalt: patch(T.lot, 0x9a9690), gravel: patch(T.gravel, 0xa89a82), dirt: patch(T.dirt, 0x9c8363), track: patch(T.dirt, 0x937a5c) };
   // vegetation / scenery
   M.cactus = std({ map: T.cactus.map, normalMap: T.cactus.normalMap, roughness: 0.85 });
   M.bark = std({ map: T.bark.map, normalMap: T.bark.normalMap, roughness: 0.95 });
+  M.bark.userData.shared = true;
+  M.canopy = new THREE.MeshStandardMaterial({ map: T.canopy, roughness: 0.88, emissive: 0x222e16, emissiveIntensity: 0.12 });
+  M.leafSprig = new THREE.MeshStandardMaterial({ map: T.leafSprig, roughness: 0.87, side: THREE.DoubleSide, alphaTest: 0.42 });
+  M.canopy.userData.shared = M.leafSprig.userData.shared = true;
+  M.yuccaLeaves = std({ roughness: 0.95, side: THREE.DoubleSide });
+  M.poleTimber = std({
+    name: "Weathered utility-pole timber", map: T.polewood.map, normalMap: T.polewood.normalMap,
+    normalScale: ns(1.2), roughness: 0.93,
+  });
+  M.roadHardware = std({
+    name: "Galvanized roadside hardware", map: surfaceMap("metal", "c"), normalMap: surfaceMap("metal", "n"),
+    normalScale: ns(0.8), roughness: 0.73, metalness: 0.35,
+  });
+  M.roadReflector = std({ roughness: 0.44, emissive: 0x69430e, emissiveIntensity: 0.24 });
+  M.forest = std({ roughness: 0.91 });
   M.bush = new THREE.MeshStandardMaterial({ map: T.bush, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 1, vertexColors: true });
   M.grass = new THREE.MeshStandardMaterial({ map: T.grass, alphaTest: 0.4, side: THREE.DoubleSide, roughness: 1, vertexColors: true });
   M.wire = new THREE.LineBasicMaterial({ color: 0x151515 });
@@ -304,6 +403,8 @@ export const BOARDS = {
   bb0: { text: "LAST GAS|FOR 9 KM", style: "pole2", r: [0, 320, 512, 224] }, bb1: { text: "COLD DRINKS|ROADRUNNER DINER", style: "motel", r: [512, 320, 512, 224] },
   bb2: { text: "SEE THE|MYSTERY MESA", style: "garage1", r: [0, 544, 512, 224] }, bb3: { text: "STARLITE MOTEL|AIR COOLED ROOMS", style: "store1", r: [512, 544, 512, 224] },
   bb4: { text: "HANK'S AUTO|WE FIX ANYTHING", style: "garage0", r: [0, 768, 512, 224] }, bb5: { text: "REPENT|THE ROAD IS LONG", style: "wood", r: [512, 768, 512, 224] },
+  grade: { text: "STEEP GRADE|LOW GEAR", style: "yellow", r: [768, 0, 256, 128] },
+  speed35: { text: "SUMMIT|35 KM/H", style: "yellow", r: [256, 192, 256, 128] },
 };
 for (let i = 0; i < 10; i++) BOARDS["d" + i] = { text: String(i), style: "green", r: [928 + (i % 2) * 48, 128 + Math.floor(i / 2) * 38, 48, 38] };
 export function boardUV(key) { const r = BOARDS[key].r; return [r[0] / 1024, 1 - (r[1] + r[3]) / 1024, (r[0] + r[2]) / 1024, 1 - r[1] / 1024]; }
@@ -315,8 +416,10 @@ export async function prepareTextures(report) {
   const tick = async (label) => { report && report(++i / total, label); await new Promise((r) => setTimeout(r, 0)); };
   for (const [name, fn] of RECIPES) { TEX[name] = fn(); await tick("Weathering " + name); }
   TEX.road = roadTexture(); await tick("Laying asphalt");
+  TEX.streetWear = streetWear();
   TEX.road.map.wrapS = THREE.ClampToEdgeWrapping; TEX.road.normalMap.wrapS = THREE.ClampToEdgeWrapping;
-  TEX.grass = cardTexture("grass"); TEX.bush = cardTexture("bush"); await tick("Growing scrub");
+  TEX.grass = cardTexture("grass"); TEX.bush = cardTexture("bush");
+  TEX.canopy = foliageTexture(false); TEX.leafSprig = foliageTexture(true); await tick("Growing scrub");
   TEX.boards = boardsTexture(); await tick("Painting signs");
   buildMaterials(); await tick("Mixing paint");
   ready = true;

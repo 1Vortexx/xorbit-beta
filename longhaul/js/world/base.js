@@ -114,16 +114,90 @@ export function regionAt(x, z) {
 
 // ── Road centreline ────────────────────────────────────
 // x = roadX(z): the road always progresses towards +z, so streaming is 1-D.
-export function roadX(z) {
+export function baseRoadX(z) {
   return 230 * n1(z / 2300, 11) + 80 * n1(z / 760, 12) + 16 * n1(z / 240, 13);
+}
+export function roadX(z) {
+  const base = baseRoadX(z);
+  const pass = highlandPass(z);
+  if (!pass) return base;
+  const t = z - pass.z;
+  const reach = t < 0 ? pass.approach : 6500;
+  return base + highlandBends(t, reach);
+}
+
+function highlandBends(t, reach) {
+  const d = Math.abs(t);
+  const slopes = smooth(720, 1650, d) * (1 - smooth(reach * 4200 / 6500, reach * 5800 / 6500, d));
+  return slopes * (97 * Math.sin(t / 118) + 80 * Math.sin(t / 410));
+}
+
+// Beta saves from the first highlands build used the original, farther crest.
+export function savedRoadX(z, layout) {
+  if (!layout) return baseRoadX(z);
+  if (layout === true && z >= 0 && z < HIGHLAND_SPACING) {
+    return baseRoadX(z) + highlandBends(z - (17700 + hash01(0, 461) * 3300), 6500);
+  }
+  return roadX(z);
 }
 const RELIEF = [0.8, 0.7, 0.22, 1.45];
 const _wr = [0, 0, 0, 0];
-export function roadY(z) {
+export const FREEROAM_DISTRICT_LENGTH = 7200;
+export const HIGHLAND_SPACING = FREEROAM_DISTRICT_LENGTH * 6;
+const passes = new Map();
+let passSeed = -1;
+let mountainRoads = false;
+export function setMountainRoads(enabled) {
+  if (mountainRoads === enabled) return;
+  mountainRoads = enabled;
+  EPOCH++;
+}
+export function highlandPass(z) {
+  if (!mountainRoads) return null;
+  if (passSeed !== SEED) { passes.clear(); passSeed = SEED; }
+  const id = Math.floor(z / HIGHLAND_SPACING);
+  if (!passes.has(id)) {
+    const crest = id === 0 ? 7820 + hash01(id, 461) * 500 : id * HIGHLAND_SPACING + 17700 + hash01(id, 461) * 3300;
+    const base = 125 + 29 * hash01(id, 462);
+    passes.set(id, { id, z: crest, approach: id === 0 ? 4400 : 6500, side: hash01(id, 463) < 0.5 ? -1 : 1,
+      rise: 385 + 62 * hash01(id, 464), cloudBase: base, cloudTop: base + 143 + 37 * hash01(id, 465) });
+    if (passes.size > 16) passes.delete(passes.keys().next().value);
+  }
+  const pass = passes.get(id);
+  return z > pass.z - pass.approach - 300 && z < pass.z + 6800 ? pass : null;
+}
+
+export function highlandWeight(z, pass) {
+  return 1 - smooth(300, z < pass.z ? pass.approach : 6500, Math.abs(z - pass.z));
+}
+
+export function mountainAtmosphere(z, y, out) {
+  const pass = highlandPass(z);
+  const envelope = pass ? 1 - smooth(3900, 6600, Math.abs(z - pass.z)) : 0;
+  out.pass = pass;
+  out.cover = envelope;
+  out.inside = pass ? envelope * smooth(pass.cloudBase - 22, pass.cloudBase + 47, y)
+    * (1 - smooth(pass.cloudTop - 43, pass.cloudTop + 30, y)) : 0;
+  out.above = pass ? envelope * smooth(pass.cloudTop - 10, pass.cloudTop + 74, y) : 0;
+  return out;
+}
+export function baseRoadY(z) {
   const w = regionWeights1(z, _wr);
   const relief = w[0] * RELIEF[0] + w[1] * RELIEF[1] + w[2] * RELIEF[2] + w[3] * RELIEF[3];
   return (30 * n1(z / 2600, 21) + 9 * n1(z / 640, 22)) * relief + 1.6 * n1(z / 210, 23) * Math.min(1, relief);
 }
+export function mountainRoadRise(z) {
+  if (!mountainRoads) return 0;
+  const district = Math.floor(z / FREEROAM_DISTRICT_LENGTH);
+  const local = z - district * FREEROAM_DISTRICT_LENGTH;
+  const grade = smooth(1700, 2850, local) * (1 - smooth(3550, 4950, local));
+  const hill = grade * (74 + 22 * hash01(district, 377));
+  const pass = highlandPass(z);
+  if (!pass) return hill;
+  const reach = z < pass.z ? pass.approach : 6500;
+  return lerp(hill, pass.rise * highlandWeight(z, pass), 1 - smooth(reach - 1720, reach + 100, Math.abs(z - pass.z)));
+}
+export function roadY(z) { return baseRoadY(z) + mountainRoadRise(z); }
 export function roadSlope(z) { return (roadX(z + 1) - roadX(z - 1)) * 0.5; }
 export function roadDir(z) {
   const dx = roadSlope(z), len = Math.hypot(dx, 1);
@@ -168,7 +242,7 @@ export function terrainField(x, z, d) {
 const _fn = { off: 0, d: 0, zc: 0 };
 export function naturalHeight(x, z) {
   const f = roadFrame(x, z, _fn);
-  const ry = roadY(f.zc);
+  const ry = baseRoadY(f.zc);
   if (f.d <= ROAD_HALF + SHOULDER) return ry;
   return ry + terrainField(x, z, f.d) * smooth(ROAD_HALF + SHOULDER, ROAD_HALF + SHOULDER + 30, f.d);
 }

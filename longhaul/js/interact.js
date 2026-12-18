@@ -12,7 +12,7 @@ export const REACH = 2.6, HEAVY_KG = 25;
 const KEY_LABEL = { use: "E", alt: "F", grab: "LMB", throw: "RMB" };
 const KEYS = ["use", "alt", "grab"];
 const EMPTY = new Set();
-const UP = new THREE.Vector3(0, 1, 0);
+const UP = new THREE.Vector3(0, 1, 0), CENTRE = new THREE.Vector2();
 const _eye = new THREE.Vector3(), _dir = new THREE.Vector3(), _v = new THREE.Vector3(), _w = new THREE.Vector3();
 const _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _p = { x: 0, z: 0 }, _e = new THREE.Euler();
 const yawOf = (q) => Math.atan2(2 * (q.x * q.z + q.w * q.y), 1 - 2 * (q.x * q.x + q.y * q.y));
@@ -48,7 +48,7 @@ export class Interaction {
       pocketAdd: (item) => self.pockets.add(item),
       // A tool counts when it is in the hands, in a pocket, or lying within arm's reach (a jack sits by the wheel)
       hasTool: (type) => !!(self.heldProp && self.heldProp.item.type === type) || self.pockets.has(type) || self._toolNearby(type),
-      player, pockets,
+      player, pockets, radio: hooks.radio,
       enterVehicle: (v) => { self.dropHeld(); if (hooks.enterVehicle) return hooks.enterVehicle(v); },
       openShop: (site) => hooks.openShop && hooks.openShop(site),
       sleep: (where) => hooks.sleep && hooks.sleep(where),
@@ -307,6 +307,32 @@ export class Interaction {
   }
 
   // ── per frame ─────────────────────────────────────────────────────────────────────────────────────────────
+  cabTarget(vehicle) {
+    const radio = vehicle.rig?.parts.radio;
+    if (!radio) return null;
+    this.camera.updateWorldMatrix(true, false);
+    radio.updateWorldMatrix(true, false);
+    this.raycaster.setFromCamera(CENTRE, this.camera);
+    // Most of the time the driver is looking at the road. Only test the cab for obstructions when aimed at the radio.
+    if (!this.raycaster.intersectObject(radio, false).length) return null;
+    vehicle.mesh.updateWorldMatrix(false, true);
+    return raycastTargets(this.raycaster, 2.8, null, vehicle.mesh)?.target ?? null;
+  }
+  updateCab(target, take) {
+    const actions = target.actions(this.ctx);
+    for (const action of actions) {
+      if (!take(action.key)) continue;
+      if (action.blocked) this._fail(action.blocked);
+      else this._run(action);
+    }
+    return { target: this._targetInfo(target), actions: target.actions(this.ctx).map(({ key, label, blocked }) => ({ key, label, blocked })), held: null, cargoHint: null, progress: null };
+  }
+  _targetInfo(target) {
+    if (!target) return null;
+    let info = {};
+    try { info = target.info?.(this.ctx) || {}; } catch (e) { info = {}; }
+    return { name: String(val(target.name) ?? ""), cond: info.cond ?? null, qty: info.qty ?? null, note: info.note ?? null };
+  }
   update(dt, input = {}) {
     const pressed = input.pressed || EMPTY, down = input.held || EMPTY;
     const ctx = this.ctx, pl = this.player;
@@ -347,7 +373,15 @@ export class Interaction {
         list = list.filter((a) => a.key !== "grab");
         list.push({
           key: "grab", label: "Secure cargo", blocked: place.ok ? undefined : "Won't fit: " + place.reason,
-          run: () => { const held = this.heldProp; this._letGo(); this.props.secure(held, place.vehicle, place.lpos, place.lyaw); sfx("drop"); },
+          run: () => {
+            const held = this.heldProp;
+            // A convoy member's truck: their game loads it (hooks.ghostCargo sends it over); it leaves the hands here
+            if (place.vehicle.ghost && this.hooks.ghostCargo) {
+              this._letGo(); const item = this.props.remove(held);
+              this.hooks.ghostCargo(place.vehicle, item || held.item, place.lpos, place.lyaw); sfx("drop"); return;
+            }
+            this._letGo(); this.props.secure(held, place.vehicle, place.lpos, place.lyaw); sfx("drop");
+          },
         });
       }
     } else this._hideGhost();
@@ -396,12 +430,6 @@ export class Interaction {
 
     // HUD state
     const h = this.heldProp;
-    let tinfo = null;
-    if (target) {
-      let info = {};
-      try { info = (target.info && target.info()) || {}; } catch (e) { info = {}; }
-      tinfo = { name: String(val(target.name) ?? ""), cond: info.cond ?? null, qty: info.qty ?? null, note: info.note ?? null };
-    }
     let held = null;
     if (h) {
       const hints = h.def.weapon ? [...(this.hooks.weaponHints?.(h.item) || [])] : this.cargo ? (this.cargo.ok ? ["LMB secure"] : []) : ["LMB drop"];
@@ -414,7 +442,7 @@ export class Interaction {
       if (pl.encumbered) held.heavy = true;
     }
     this.state = {
-      target: tinfo,
+      target: this._targetInfo(target),
       actions: out.map(({ key, label, blocked, progress }) => ({ key, label, blocked, progress })),
       held, cargoHint, progress,
     };
@@ -471,6 +499,8 @@ export class Interaction {
     sfx("pickup", { vol: 0.6 });
   }
   // Q: held → pocket, or selected pocket item → hands
+  stowItem() { return this._stow(); }
+  pocketToHands(i) { return this._quickSlot(i); }
   _stow() {
     const p = this.heldProp;
     if (p) {

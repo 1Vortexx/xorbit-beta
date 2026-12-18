@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Long Haul · People</title>
+<style>*{box-sizing:border-box} body{margin:0;background:#a8a094;overflow:hidden;font:13px system-ui;color:#eee}
+#hud{position:fixed;left:8px;top:8px;background:#000a;padding:6px 8px;border-radius:4px;max-width:calc(100% - 16px)}
+#ui{position:fixed;left:8px;bottom:8px;display:flex;flex-wrap:wrap;gap:6px;max-width:calc(100vw - 16px)}
+#ui button,#ui select{font:12px system-ui;padding:5px 8px;border-radius:4px;border:1px solid #0004;background:#f4f1ea;color:#222;cursor:pointer}
+#ui button.on{background:#2f3a33;color:#fff}</style>
+<script type="importmap">{"imports":{"three":"../vendor/three/three.module.js","three/addons/":"../vendor/three/addons/"}}</script>
+</head>
+<body><div id="hud">loading…</div><div id="ui"></div>
+<script type="module">
+// Dev view for people.  ?who=cal,grevyn  &clip=Walk_Loop  &t=0.3 (freeze at clip time)  &cam=front|side|back|face|face34|full
+//   &morph=jawOpen:1,smileL:.5  &expr=smile  &talk=1  &spread=1.2 (metres between people)
+import * as THREE from "three";
+import { preparePeople, CLIPS } from "../js/people/assets.js";
+import { buildPerson, fixPelvis } from "../js/people/build.js";
+import { FaceRig, MORPHS } from "../js/people/face.js";
+import * as CORE from "../js/people/cast/core.js";
+import { P01_CAST } from "../js/people/cast/p01.js";
+import { addGarment, dress } from "../js/people/garments.js";
+import { Motion } from "../js/people/motion.js";
+import { wear } from "../js/people/details.js";
+const q = new URLSearchParams(location.search), hud = document.querySelector("#hud");
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0;
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0xbfc7c6);
+scene.add(new THREE.HemisphereLight(0xfff3e0, 0x77695a, 1.25));
+const sun = new THREE.DirectionalLight(0xffe4bd, 2.8); sun.position.set(-2.2, 4.5, 3.2); sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048); sun.shadow.camera.left = sun.shadow.camera.bottom = -3; sun.shadow.camera.right = sun.shadow.camera.top = 3; sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.01;
+scene.add(sun);
+const fill = new THREE.DirectionalLight(0xc8d8ff, 0.6); fill.position.set(3, 2, 2); scene.add(fill);
+const ground = new THREE.Mesh(new THREE.CircleGeometry(8, 64), new THREE.MeshStandardMaterial({ color: 0xa28f74, roughness: 1 }));
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+const camera = new THREE.PerspectiveCamera(28, 1, 0.02, 100);
+if (q.has("dbg")) globalThis.__dbgSkirt = true;
+const t0 = performance.now();
+await preparePeople();
+const tLoad = performance.now() - t0;
+const school = q.get("cast") === "p01";
+const schoolDefs = Object.fromEntries(Object.values(P01_CAST).map(def => [def.id, def]));
+const DEFS = school ? schoolDefs : { ...schoolDefs, cal: CORE.CAL, grevyn: CORE.GREVYN };
+const names = q.get("who")?.split(",") || (school ? Object.keys(schoolDefs) : ["cal"]);
+const spread = +(q.get("spread") || 0.9);
+const people = names.map((n, i) => {
+  const t1 = performance.now();
+  const p = buildPerson(DEFS[n] || CORE.CAL);
+  const outfitName = q.get("outfit") || Object.keys(p.def.outfits || {})[0];
+  if (outfitName && outfitName !== "none") wear(p, p.def.outfits[outfitName]());
+  if (!q.has("bald")) p.def.hair?.(p);
+  for (const h of (q.get("hide") || "").split(",").filter(Boolean)) p.group.traverse((o) => { if (o.name.includes(h)) o.visible = false; });
+  p.buildMs = performance.now() - t1;
+  p.group.position.x = (i - (names.length - 1) / 2) * spread;
+  scene.add(p.group);
+  p.motion = new Motion(p, { ...(p.def.motion || {}), hold: q.get("hold") || p.def.motion?.hold, seed: i + 1 });
+  if (q.get("gesture")) p.motion.gestureStart(q.get("gesture"));
+  if (q.get("fatigue")) p.motion.idle.fatigue = +q.get("fatigue");
+  if (q.get("idle")) p.motion.setIdle(q.get("idle"), { wall: q.get("wall") || "left", fold: q.has("fold"), side: +(q.get("side") || 1), fatigue: q.get("fatigue") ? +q.get("fatigue") : undefined });
+  if (q.get("clip")) p.motion.play(q.get("clip"));
+  p.face = new FaceRig(p.morphMeshes, p.eyes, p.mouth.lowerGroup, i + 3, p.def.performance, p.mouth);
+  if (q.get("expr")) p.face.setExpression(q.get("expr"));
+  else if (p.def.expression) p.face.setExpression(p.def.expression, p.def.expressionWeight ?? .5);
+  return p;
+});
+const wallMat = new THREE.MeshStandardMaterial({ color: 0x9a8b78, roughness: 0.95 });
+let wallSide = q.get("wall") || null;
+const walls = people.map((p) => { const w = new THREE.Mesh(new THREE.BoxGeometry(0.2, 2.6, 1.6), wallMat); w.castShadow = w.receiveShadow = true; scene.add(w); return w; });
+function placeWalls() {
+  people.forEach((p, i) => {
+    const w = walls[i]; w.visible = !!wallSide; if (!wallSide) return;
+    const d = p.motion.leanDistance(wallSide), x = p.group.position.x;
+    if (wallSide === "back") { w.scale.set(8, 1, 0.12); w.position.set(x, 1.3, -d - 0.1); } else { w.scale.set(1, 1, 1); w.position.set(x + (wallSide === "left" ? d + 0.1 : -d - 0.1), 1.3, 0); }
+  });
+}
+placeWalls();
+const forced = Object.fromEntries((q.get("morph") || "").split(",").filter(Boolean).map((s) => s.split(":")).map(([k, v]) => [MORPHS.indexOf(k), +v]));
+const P0 = people[0], L = P0.L;
+const rowWidth = (names.length - 1) * spread + .95;
+const rowDistance = Math.max(5.4, rowWidth / (2 * Math.tan(14 * Math.PI / 180) * (innerWidth / innerHeight)));
+sun.shadow.camera.left = -Math.max(3, rowWidth * .62);
+sun.shadow.camera.right = -sun.shadow.camera.left;
+sun.shadow.camera.updateProjectionMatrix();
+const cams = {
+  front: [[0, 1.0, rowDistance], [0, 0.92, 0]], side: [[rowWidth / 2 + 5, 1.0, 0], [0, 0.92, 0]], back: [[0, 1.0, -rowDistance], [0, 0.92, 0]],
+  face: [[0, L.E.y, L.E.z + 0.62], [0, L.E.y - 0.03, 0]], face34: [[0.42, L.E.y + 0.02, L.E.z + 0.48], [0, L.E.y - 0.03, 0.02]],
+  faceside: [[0.62, L.E.y, L.E.z], [0, L.E.y - 0.03, L.E.z]], feet: [[0.55, 0.35, 0.75], [0, 0.06, 0.05]], feetside: [[0.9, 0.12, 0.05], [0, 0.06, 0.05]], hips: [[0.5, 1.05, 1.3], [0, 0.95, 0]], hipsfront: [[0, 1.0, 1.5], [0, 0.95, 0]], bust: [[0.3, 1.45, 1.7], [0, 1.4, 0]], full: [[0, 1.1, 7.5], [0, 0.95, 0]],
+};
+const c = cams[q.get("cam") || "front"];
+camera.position.fromArray(c[0]); if (names.length > 1 && /face|bust/.test(q.get("cam") || "")) { camera.position.x += P0.group.position.x; c[1][0] += P0.group.position.x; }
+camera.lookAt(new THREE.Vector3().fromArray(c[1]));
+function resize() { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }
+resize(); addEventListener("resize", resize);
+hud.textContent = `${people.map(p => p.def.name).join(", ")} · load ${tLoad.toFixed(0)}ms · build ${people.map((p) => p.buildMs.toFixed(0)).join("/")}ms · U=${L.U.toFixed(4)}`;
+const clock = new THREE.Clock(), still = q.has("t");
+// ---- interactive review controls (drag to orbit, wheel to zoom)
+const state = { speed: +(q.get("speed") || 0), talk: q.has("talk"), mode: q.get("mode") || "stand" };
+if (!still) {
+  const ui = document.querySelector("#ui"), btn = (label, fn, group) => { const b = document.createElement("button"); b.textContent = label; b.onclick = () => { if (group) ui.querySelectorAll("." + group).forEach((x) => x.classList.remove("on")); b.classList.add("on"); fn(); }; if (group) b.classList.add(group); ui.append(b); return b; };
+  btn("Stand", () => { state.speed = 0; state.mode = "stand"; }, "loc").classList.add("on");
+  btn("Walk", () => { state.speed = 1.4; state.mode = "stand"; }, "loc");
+  btn("Jog", () => { state.speed = 3.2; state.mode = "stand"; }, "loc");
+  btn("Run", () => { state.speed = 5.5; state.mode = "stand"; }, "loc");
+  btn("Sit", () => { state.speed = 0; state.mode = "sit"; }, "loc");
+  btn("Drive", () => { state.speed = 0; state.mode = "drive"; }, "loc");
+  const wb = btn("Wall", () => { wallSide = wallSide === "left" ? "right" : wallSide === "right" ? "back" : wallSide === "back" ? null : "left"; wb.textContent = "Wall: " + (wallSide || "none"); placeWalls(); people.forEach((p) => wallSide ? p.motion.setIdle("lean", { wall: wallSide, fold: Math.random() < 0.5, hold: 20 }) : p.motion.setIdle("base", { hold: 3 })); });
+  wb.textContent = "Wall: " + (wallSide || "none");
+  btn("Tired", () => people.forEach((p) => { p.motion.idle.fatigue = 1; p.motion.idle.next = 0; }));
+  btn("Shift weight", () => people.forEach((p, i) => p.motion.setIdle("shift", { side: i % 2 ? -1 : 1, hold: 8 })));
+  const tb = btn("Talk", () => { state.talk = !state.talk; tb.classList.toggle("on", state.talk); });
+  const ex = document.createElement("select"); ["neutral", "smile", "grin", "smirk", "warm", "angry", "flat", "sad", "worried", "anxious", "fear", "pain", "tired", "sceptical", "cold", "blank", "surprise"].forEach((e) => ex.add(new Option("face: " + e, e)));
+  ex.onchange = () => people.forEach((p) => p.face.setExpression(ex.value)); ui.append(ex);
+  const ge = document.createElement("select"); ["gesture…", "rubScar", "touchEar", "pushGlasses", "checkWatch", "pencilEar"].forEach((e) => ge.add(new Option(e, e)));
+  ge.onchange = () => { people.forEach((p) => p.motion.gestureStart(ge.value)); ge.selectedIndex = 0; }; ui.append(ge);
+  const ho = document.createElement("select"); ["hold: relaxed", "pockets", "handsBehind", "handsOnHips", "ribs"].forEach((e) => ho.add(new Option(e, e.replace("hold: ", ""))));
+  ho.onchange = () => people.forEach((p) => { p.motion.hold = ho.value; }); ui.append(ho);
+  for (const [label, cam] of [["Full", "front"], ["Face", "face"], ["¾", "face34"], ["Side", "side"]]) btn(label, () => { const c = cams[cam]; camera.position.fromArray(c[0]); target.fromArray(c[1]); orbit.r = camera.position.distanceTo(target); orbit.a = Math.atan2(camera.position.x - target.x, camera.position.z - target.z); orbit.e = Math.asin((camera.position.y - target.y) / orbit.r); }, "cam");
+  const target = new THREE.Vector3().fromArray(c[1]), orbit = { r: camera.position.distanceTo(target), a: Math.atan2(camera.position.x - target.x, camera.position.z - target.z), e: Math.asin((camera.position.y - target.y) / camera.position.distanceTo(target)) };
+  let drag = null;
+  renderer.domElement.addEventListener("pointerdown", (e) => { drag = [e.clientX, e.clientY]; });
+  addEventListener("pointerup", () => { drag = null; });
+  addEventListener("pointermove", (e) => { if (!drag) return; orbit.a -= (e.clientX - drag[0]) * 0.008; orbit.e = Math.max(-0.4, Math.min(1.2, orbit.e + (e.clientY - drag[1]) * 0.006)); drag = [e.clientX, e.clientY]; });
+  renderer.domElement.addEventListener("wheel", (e) => { orbit.r = Math.max(0.3, Math.min(Math.max(12, rowDistance * 1.4), orbit.r * (1 + e.deltaY * 0.001))); e.preventDefault(); }, { passive: false });
+  window.__orbit = () => { camera.position.set(target.x + Math.sin(orbit.a) * Math.cos(orbit.e) * orbit.r, target.y + Math.sin(orbit.e) * orbit.r, target.z + Math.cos(orbit.a) * Math.cos(orbit.e) * orbit.r); camera.lookAt(target); };
+}
+const look = q.get("look") ? new THREE.Vector3(...q.get("look").split(",").map(Number)) : null;
+function tick(dt) {
+  for (const p of people) {
+    if (dt > 0) p.motion.update(dt, { speed: state.speed, mode: state.mode, talk: state.talk ? 0.8 : 0, lookAt: look, wall: wallSide ? { side: wallSide } : null });
+    // a wall that meets the measured shoulder (in the game, the person walks to the spot that puts it there)
+    const c = p.motion.contact, wl = walls[people.indexOf(p)];
+    if (c && wl.visible) { if (c.x !== undefined) wl.position.x = p.group.position.x + c.x + Math.sign(c.x - 0) * 0.1; else wl.position.z = c.z - 0.06 * 2; }
+    if (!q.has("noface")) p.face.update(dt || 1 / 60, { talk: state.talk ? 0.8 : 0 });
+    for (const [i, v] of Object.entries(forced)) for (const m of p.morphMeshes) m.morphTargetInfluences[i] = v;
+    if (forced[0] !== undefined) p.mouth.lowerGroup.rotation.x = 0.3 * forced[0];
+  }
+}
+if (still) { for (const p of people) p.face.blinkT = 99; const T = +q.get("t"); for (let t = 0; t < T; t += 1 / 60) tick(1 / 60); for (const p of people) p.face.blink = 0; }
+renderer.setAnimationLoop(() => { if (!still) { tick(Math.min(0.05, clock.getDelta())); window.__orbit?.(); } renderer.render(scene, camera); });
+window.__people = people; window.__tick = tick;
+window.__ready = true;
+</script>
+</body>
+</html>

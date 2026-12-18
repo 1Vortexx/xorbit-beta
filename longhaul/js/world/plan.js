@@ -28,7 +28,8 @@ const TABLES = {
   fluid: [["oil", 5], ["oiljug", 2], ["coolant", 3], ["fuelcan", 3], ["jerrycan", 1]],
   tool: [["wrench", 3], ["jack", 4], ["repairkit", 2], ["flashlight", 2], ["oil", 2], ["ammo_9mm", 1]],
   part: [["battery", 3], ["radiator", 3], ["wheel_14", 3], ["wheel_16", 3]],
-  bigpart: [["engine_i6", 3], ["engine_i4", 2], ["engine_v8", 1], ["wheel_14", 2], ["wheel_16", 2], ["radiator", 1], ["battery", 1]],
+  bigpart: [["engine_i6", 6], ["engine_i4", 4], ["engine_v8", 2], ["engine_v6", 3], ["engine_i4s", 2], ["wheel_14", 4], ["wheel_16", 4], ["wheel_13", 2],
+    ["wheel_15", 3], ["wheel_16at", 2], ["wheel_16d", 1], ["wheel_225", 1], ["radiator", 2], ["battery", 2]],
   misc: [["water", 3], ["bandage", 2], ["flashlight", 2], ["beans", 2], ["oil", 1], ["jerky", 2], ["ammo_9mm", 1], ["ammo_762", 0.6]],
 };
 
@@ -73,7 +74,7 @@ export class Plan {
   }
   cyl(m, x, y, z, r, h, col, o = {}) {
     this.b(m).cyl(this.X(x, z), y, this.Z(x, z), r, h, o.seg || 10, col, { ...o, yaw: this.fyaw + (o.yaw || 0) });
-    if (o.solid) this.circle(x, z, r, y, y + (o.axis && o.axis !== "y" ? 2 * r : h)).soundMaterial = m;
+    if (o.solid) this.circle(x, z, r, y, y + (o.axis && o.axis !== "y" ? 2 * r : h)).soundMaterial = o.soundMaterial ?? m;
   }
   collide(x, z, sx, sz, y0, y1, yaw = 0) {
     const X = this.X(x, z), Z = this.Z(x, z);
@@ -356,8 +357,11 @@ export class Plan {
     });
   }
   barrel(x, z, col = C.rust, fallen = false) {
-    if (fallen) this.cyl("metal", x, 0, z, 0.29, 0.88, col, { axis: "x", yaw: this.rand() * 3, solid: true });
-    else this.cyl("metal", x, 0, z, 0.29, 0.88, col, { solid: true });
+    if (fallen) this.cyl("drum", x, 0, z, 0.29, 0.88, col, { axis: "x", yaw: this.rand() * 3, solid: true, soundMaterial: "metal", seg: 16 });
+    else {
+      this.cyl("drum", x, 0, z, 0.29, 0.88, col, { solid: true, soundMaterial: "metal", seg: 16 });
+      for (const y of [0.035, 0.25, 0.61, 0.83]) this.cyl("drum", x, y, z, 0.301, 0.032, col, { seg: 16, open: true });
+    }
   }
   tyreStack(x, z, n, r = 0.33) {
     for (let i = 0; i < n; i++) this.cyl("rubber", x + (this.rand() - 0.5) * 0.08, i * 0.22, z + (this.rand() - 0.5) * 0.08, r, 0.21, C.tyre, { seg: 12 });
@@ -817,4 +821,5 @@ export function planSite(site) {
   return p;
 }
 export const ITEM_TYPES = ["water", "waterjug", "beans", "jerky", "chips", "soda", "coffee", "medkit", "bandage", "fuelcan", "jerrycan", "oil", "oiljug", "coolant",
-  "wrench", "jack", "repairkit", "flashlight", "knife", "handgun", "ak47", "ammo_9mm", "ammo_762", "engine_i6", "engine_v8", "engine_i4", "battery", "radiator", "wheel_16", "wheel_14"];
+  "wrench", "jack", "repairkit", "flashlight", "knife", "handgun", "ak47", "ammo_9mm", "ammo_762", "engine_i6", "engine_v8", "engine_i4", "battery", "radiator", "wheel_16", "wheel_14",
+  "engine_v6", "engine_i4s", "wheel_13", "wheel_15", "wheel_16at", "wheel_16d", "wheel_225"];

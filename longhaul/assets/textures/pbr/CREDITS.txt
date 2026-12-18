@@ -1,0 +1,8 @@
+PBR textures from ambientCG (https://ambientcg.com), CC0 1.0 Universal (public domain).
+brick Bricks105 · block PaintedBricks004 · stucco Plaster004 · terrazzo Terrazzo012 · vct Tiles043 · carpet Carpet012
+ceiling OfficeCeiling001 · asphalt Asphalt031 · concrete Concrete048 · dirt Ground106 · dg Ground081 · grass Grass004
+gymfloor WoodFloor043 · wood Wood094 · roofmetal CorrugatedSteel005 · metal Metal028 · chainlink Fence003
+tactile TactilePaving003 · rubber Rubber004. Resized to 1024/512 px.
+
+cliff Cliff Side (https://polyhaven.com/a/cliff_side), Poly Haven, CC0.
+Dario Barresi and James Ray Cock (photography), Jenelle van Heerden (processing). 1K JPG maps.

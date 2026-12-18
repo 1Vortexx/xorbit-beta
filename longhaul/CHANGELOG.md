@@ -2,6 +2,117 @@
 
 Newest first. In game: main menu → What's New. Source of truth: `js/changelog.js`.
 
+## Since v2.6 (2026-11-29)
+
+### New
+
+- **TopHat Interactive.** Long Haul is now a TopHat Interactive game. The opening logo, the download page, the in-game credits and the account pages carry the new TopHat logo.
+- **A new opening.** After "Click to start": the TopHat intro film, a photosensitive seizure warning, then the copyright and terms notice, each fading in and out before the loading screen. Any key or click moves on. With reduced motion on, the film and fades are skipped.
+- **Your TopHat account has its own home** at accounts.tophatinteractive.co. Email links (confirm, reset, email change) open there, and **Manage account** in the game signs you straight in.
+- **Long Haul is hosted at longhaul.tophatinteractive.co**, and the studio site is at tophatinteractive.co.
+- **Crashes knock parts off.** Bumpers, headlights, tail lights and mirrors can come off in a crash and land on the road. Each part takes damage from blows near it: a hard hit can take it straight away, and smaller knocks add up. A smashed headlight no longer lights the road. Scraping along a wall at speed can snap off mirrors and lamps. A body repair puts everything back on.
+- **A radiator can be knocked off its mounts.** A front hit that leaves the radiator battered can shear its mounts: it sags in the engine bay and drains its coolant in a minute or two, running or not, with green drips and a puddle where you stop. Take it out and refit it to stop the leak, then top up the coolant.
+- **You're Cal in free roam and convoys**, the same detailed character as in The Way Back: walking, driving, riding along and in photos. His model loads in the background when a journey starts (the simple driver stands in for the first moments).
+- **Convoy friends see everything about you**: the parts fitted to your vehicle, flat and missing wheels, dents, parts knocked off (they fall off on their screens too), a leaking radiator, open doors and hood, the cargo in the back, your brake lights, the dust and tyre smoke behind your wheels, engine smoke and steam, and whatever is in your hands.
+- **Hear your convoy friends' trucks**: their engines rev with them as they pass (traffic and friends together, the nearest two), their horns sound from where they are, and riding along you hear their truck from the cab.
+- **Use your convoy friends' vehicles like your own**: open and close their doors, hood and tailgate, pour in fuel, oil or coolant, swap wheels and engine-bay parts, patch the bodywork, load cargo into their truck and take things out of it. Get in at the wheel of a truck they've left parked and they hand you the keys: it's yours from then on, cargo and all (they can't lend you one they're driving; ride along instead).
+- **Free roam starts you in a random vehicle**: any of 20 cars, pickups, vans and light trucks (never the box truck, water truck, school bus or semi). The same seed always gives the same vehicle. The Way Back still starts in the Brazos.
+
+### Changed
+
+- **The Way Back is the only story campaign.** The earlier campaign, The Return Trip, has been removed, along with its menu entry and saves. Free-roam journeys and Way Back saves are unaffected.
+- The menu music now starts at the loading screen, so it doesn't play over the opening.
+- The game says "TopHat account" everywhere it used to say "X-ORBIT account".
+
+### Fixed
+
+- **The Way Back was missing from the Play menu on the live site.** Its script wasn't being published; it is now.
+
+## v2.6 · The Way Back (2026-11-28)
+
+### New
+
+- **The Way Back, the new story campaign.** The prologue is playable from the main menu and has its own save.
+  - It opens on a short film (studio logo, title, dawn over the desert, set to the new "Prologue swell" score), then puts you on Cal's first day at Westhaven High: checking in at the office with Ms. Ortega, meeting the class, Mr. Bell's lesson in Room 9 and the window seat next to Grevyn.
+  - Story items sit on real furniture and glow once you're close and can see them. Nothing is picked up or completed for you.
+- **Two living towns for the prologue, Westhaven and Drywell.**
+  - Each has a downtown grid with a ring road, curving suburban streets, loops and cul-de-sacs, and foothills, ranges and gravel country roads beyond.
+  - People walk the pavements and stop to talk in small groups, some walking dogs on leads. Locals drive round town, cars sit in driveways and shop bays, and Westhaven has a police traffic stop going on at the kerb.
+  - Distant buildings, cars and people are simplified so the towns stay smooth.
+- **The Return Trip story mode.** Chapters 1–4 are playable on one fixed road with their own save. The journal shows your mission and objectives, hints on request, tapes to replay and your notes.
+- **Every line is spoken.** A recorded take plays when there is one. Otherwise each character gets their own consistent voice, matched to their age and gender, with pace and pitch from the line's direction.
+- **Real people.** Everyone in the story is a fully modelled, animated character.
+  - Faces blink, look at you and move their mouths when they talk.
+  - They walk, jog and run at proper speeds with their feet planted, sit, lean on walls and fidget when idle.
+  - They drive with their hands on the wheel.
+  - They wear layered clothes, hair and shoes.
+- **Touch controls for phones and tablets.**
+  - An on-screen stick, drag to look, and buttons that change with what you're doing.
+  - Lite graphics by default on phones, with an automatic drop to Lite if the frame rate struggles.
+  - Pinch to zoom the map, and landscape full screen. The game can be added to an iPhone or iPad home screen.
+- **Inventory key:** tap it to open or close the inventory, or hold it for a quick look that closes when you let go.
+
+### Changed
+
+- Westhaven High School has been rebuilt from scratch for the prologue. It's now a full one-storey 1970s desert campus filling the town's central block, built from photographed textures.
+  - Inside: a terrazzo foyer with the timetable board, reception and a trophy case. Locker-lined corridors lead to a working Main Office, Room 9 (desks, Orin's whiteboard lesson, the map cabinet and the window seat over the courtyard), five more classrooms, a science lab, the resource library, the canteen and kitchen, restrooms and a gym.
+  - Outside: a shaded courtyard with the group's picnic table under a mesquite, desert planting, staff parking, the east-gate bus stop with the 14:50 sign, a flagpole, the marquee, basketball courts and a practice field.
+- Westhaven's centre street now ends at the school's front gate. The diner, workshop and town hall moved across the street to face it, and the Reeds' house (No. 13) is on the north row.
+- The prologue's dialogue has been rewritten so the students sound like real 15-year-olds. They interrupt each other, joke around and don't explain their feelings. Chapter 1's first three missions are rewritten in the script too, but those chapters aren't playable yet.
+- Walking into Room 9 for the first time, Cal now asks who the teacher is. Mr. Bell introduces himself and tells Cal to sit next to Grevyn, then the lesson starts.
+- "Save me the window seat" first comes up a year later, as something Grevyn texts Cal every morning. On the first day she only offers him the seat.
+- People stand and sit up straight instead of leaning forward. When they talk, they gesture loosely with their hands around waist height instead of stepping in and pushing both hands at you.
+- A new, much quieter UI. There are no more boxes and frames, just clean text over the world, and each thing has its own place.
+  - **On screen while you play:** your objective (top left), messages (top right), a round radar (bottom left), and your speed and fuel or what's in your hands (bottom right). Prompts and subtitles sit bottom centre.
+  - **Health and stamina** are thin arcs round the radar. Food, water and energy only appear beside it when they get low.
+  - **Hold Status (Left Alt or O)** to see everything else for as long as you hold it: time, day, weather, money, your vehicle and trip, every need, and the key hints. On touch, tap the radar. Time, money and weather also show for a few seconds when they change.
+  - **Truck warnings** stack above the speedometer only while something is actually wrong.
+  - **Menus** are a simple column of words. Settings, the shop, the journal, the map and new journey open as one clean sheet. Conversations sit low on the screen so you can still see who you're talking to. The inventory slides in from the right.
+- **26 vehicles instead of 3.** Every one is built to the same detail as the old pickup, with its own cab interior, working gauges, opening doors, hood and rear, an engine bay you can work on, and crash damage.
+  - **Cars:** Corvina sedan, Corvina wagon (roof rack, lift gate), Corvina cab (taxi with a lit roof sign), Kestrel hatchback (front-wheel drive, 4-speed manual), Sable Crown full-size, Sable Crown Interceptor (police: black and white, light bar, push bar, big-block), Sable Country wagon (woodgrain sides, third row), Ardent coupe (vinyl roof, waterfall grille), and the Meridian as before.
+  - **Pickups and 4x4s:** Brazos 150 (the starter) and the Poopmobile, a Brazos 150 escort truck (amber bar, OVERSIZE LOAD sign), Brazos 350 Crew Cab, Brazos 150 Ridgeback 4x4 (lifted, all-terrain tyres, bull bar, light bar), Mesa compact pickup, Brazos Cimarron 4x4 and the short Trailmaster utility (spare on the back).
+  - **Vans:** Brazos Econo panel van (sliding side door, barn doors at the back), Brazos Club Wagon (windows and bench seats) and a high-roof Brazos medical van (stripes, beacons, a stretcher in the back).
+  - **Trucks and heavy:** Brazos 350 stake bed and 450 wrecker (twin rear tyres), Brazos 700 box truck (roll-up door) and water truck (tank, catwalk, spray bar), the Westward school bus (stop arm, flashers, rows of bench seats), and the Cordell 9600 tractor (sleeper, chrome stacks and tanks, ten-speed, tandem rear axle).
+- **Driving is more realistic, and every vehicle drives differently.**
+  - Front-wheel, rear-wheel and four-wheel drive. A 4x4 pulls through sand where a two-wheel-drive truck digs in.
+  - Automatic and manual gearboxes, from three speeds up to the tractor's ten. A manual cuts the drive on every shift, even when it shifts for you.
+  - Big diesels rev slowly and pull hard low down. Light fours spin up quickly.
+  - Tyres matter: off-road tyres grip on dirt and gravel, and heavy truck tyres slide later but more gently.
+  - Heavy vehicles steer slowly, brake far less hard and take 12–16 seconds to reach 60 km/h. The bus and the trucks feel their weight.
+  - The chase camera pulls back further for long and tall vehicles.
+- Vehicles look much more like real sheet metal.
+  - Body panels are smooth curved surfaces, with rolled shoulders, crowned roofs, gently bowed sides and rolled lips round the wheel openings. Only the real creases, panel gaps and glass edges stay sharp.
+  - Clear-coated paint reflects the sky and loses its shine where it's rusted or sun-baked. Chrome is mirror-bright, and the glass is dark and reflective, as it looks from outside.
+  - Headlamps have chrome reflectors behind clear fluted lenses.
+  - Every vehicle has a soft contact shadow, so it sits on the ground instead of floating.
+- **You need an account to play.** After the studio splash you sign in, or create an account with a username, email and password, or press Continue with Discord.
+  - Your career, cloud save, achievements and leaderboard place belong to that account on every device.
+  - A player who has signed in before can still play offline.
+  - The Account screen lets you pick a new username, link an old X-ORBIT account so its journeys and save come with you, sign out, or delete your account.
+  - A separate account page loads instantly, with no game. There you can change your username, email or password, connect Discord, sign out everywhere or delete your account.
+    - It only opens through one-time links: the link in a confirmation, password-reset or email-change email, or a ten-minute link from Account → Manage account in the game.
+    - Opening the page without a link, or with an old one, shows a locked screen, even on a signed-in browser.
+  - Saves and journey reports are now tied to the signed-in account, so nobody can write to someone else's.
+- Getting in works like a real car. Open the door first, then look at the seat behind it and press Use to get in. From the passenger side you slide across.
+  - Q (or Door on touch) opens and closes your door from inside, and an open front door swings itself shut once you drive off.
+  - When you get out, the driver's door stays open behind you.
+- Every make has its own face, and each model line its own front, instead of one shared grille with lamps swapped in:
+  - **Corvina:** a raked nose, flush halogens, wraparound indicators and a low slatted grille.
+  - **Sable:** an upright face, a tall chrome egg-crate grille and stacked quad headlamps.
+  - **Ardent:** a shark nose, a full-width waterfall grille and hidden headlamps whose doors fold away when you switch the lights on.
+  - **Kestrel:** one black band carrying the lamps and grille.
+  - **Brazos:**
+    - 150: a two-tier chrome grille with round lamps in square bezels and BRAZOS across the hood.
+    - 350 and the one-tons: rectangular lamps, a six-block grille and a big oval emblem.
+    - Ridgeback: a blacked-out mesh face with four round lamps.
+    - Cimarron: a fine-bar chrome grille with its name on it.
+    - Econo vans: a raked short nose with chrome bars.
+  - **Mesa:** a black egg-crate grille with MESA stamped above it.
+  - **Trailmaster:** a flat body-colour face with tall slots and inset round lamps.
+  - Sable and Ardent tail lamps are their own too: a full-width bar on the Sable, a ribbed full-width lamp on the Ardent.
+- Parked cars, highway traffic and town traffic now draw from the whole roster. On the highway you'll now and then meet a box truck, a tractor, a water truck or the school bus.
+- Clothes no longer cling to every curve of the body. Shirts hang straight across the chest and jeans have a proper front. Grevyn's school T-shirt is sage green instead of a colour close to her skin tone.
+
 ## v2.5 · Meridian (2026-11-16)
 
 ### New

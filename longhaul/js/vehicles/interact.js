@@ -133,14 +133,55 @@ export function registerTargets(v, rig) {
   const P = rig.parts, d = v.def, id = (s) => `${v.id}:${s}`;
   addOccluder(v.mesh);
 
+  if (P.radio) addTarget(P.radio, {
+    id: id("radio"), name: "Radio", cabOnly: true,
+    info: ({ radio }) => {
+      const status = radio?.status();
+      if (!status) return {};
+      const track = [status.title, status.artist].filter(Boolean).join(" – ");
+      const state = !status.power ? "Radio off" : status.paused ? "Paused" : track || status.station;
+      return { note: [state, "Volume " + Math.round(status.volume * 100) + "%"].filter(Boolean).join(" · ") };
+    },
+    actions: ({ radio }) => {
+      const status = radio?.status();
+      if (!status) return [];
+      const blocked = v.ign === "off" ? "Turn on the ignition" : !status.ready ? "No tracks available" : undefined;
+      const playing = status.power && !status.paused;
+      const acts = [{ key: "radioInteract", label: playing ? "Pause radio" : "Play radio", blocked, run: () => radio.toggle() }];
+      if (status.power && !blocked) {
+        acts.push(
+          { key: "radioPrevious", label: "Previous track", blocked: status.previous ? undefined : "No previous track", run: () => radio.skip(-1) },
+          { key: "radioNext", label: "Next track", run: () => radio.skip(1) },
+        );
+      }
+      acts.push(
+        { key: "radioQuieter", label: "Lower volume", run: () => radio.volume(-0.1) },
+        { key: "radioLouder", label: "Raise volume", run: () => radio.volume(0.1) },
+      );
+      return acts;
+    },
+  });
+
   const doorActs = (name, label, getIn) => (ctx) => {
     const open = v.doorTarget[name] > 0.5;
     const acts = [{ key: "use", label: `${open ? "Close" : "Open"} ${label}`, run: () => v.toggleDoor(name) }];
     if (getIn) acts.push({ key: "alt", label: "Get in", blocked: !v.seatFree("driver") ? "Driver seat occupied" : ctx.enterVehicle ? undefined : "Cannot get in", run: (c) => c.enterVehicle?.(v) });
     return acts;
   };
-  addTarget(P.doors.driver, { id: id("door:driver"), name: () => `${d.name} – driver door`, reach: 2.8, actions: doorActs("driver", "door", true) });
-  addTarget(P.doors.passenger, { id: id("door:passenger"), name: () => `${d.name} – passenger door`, reach: 2.8, actions: doorActs("passenger", "door", true) });
+  addTarget(P.doors.driver, { id: id("door:driver"), name: () => `${d.name} – driver door`, reach: 2.8, actions: doorActs("driver", "door", false) });
+  addTarget(P.doors.passenger, { id: id("door:passenger"), name: () => `${d.name} – passenger door`, reach: 2.8, actions: doorActs("passenger", "door", false) });
+  // Open the door first, then look at the seat behind it to get in (from the passenger side you slide across)
+  for (const side of ["driver", "passenger"]) {
+    if (!P.seats?.[side]) continue;
+    addTarget(P.seats[side], {
+      id: id("seat:" + side), name: side === "driver" ? "Driver's seat" : "Passenger seat", reach: 2.8,
+      actions: (ctx) => [{
+        key: "use", label: side === "driver" ? "Get in" : "Get in (slide across)",
+        blocked: !v.seatFree("driver") ? "Someone is at the wheel" : ctx.enterVehicle ? undefined : "Cannot get in",
+        run: (c) => { v.entryDoor = side; c.enterVehicle?.(v); },
+      }],
+    });
+  }
   addTarget(P.doors.hood, {
     id: id("hood"), name: "Hood", reach: 2.8,
     info: () => ({ cond: Math.round(v.bodyCond), note: v.bodyCond < 35 ? "body damaged, leaking fuel" : v.bodyCond < 70 ? "body dented" : "body sound" }),
@@ -152,8 +193,11 @@ export function registerTargets(v, rig) {
     },
   });
   const rear = d.rearDoor;
-  const rearT = addTarget(P.doors[rear], { id: id(rear), name: rear === "trunk" ? "Trunk lid" : "Tailgate", reach: 2.8, actions: doorActs(rear, rear === "trunk" ? "trunk" : "tailgate", false) });
-  if (rear === "tailgate") { rearT.cargoOf = v; rearT.cargoName = "Truck bed"; }   // load over a closed tailgate
+  if (rear && P.doors[rear]) {
+    const label = d.rearLabel || "Tailgate";
+    const rearT = addTarget(P.doors[rear], { id: id(rear), name: label, reach: d.cls === "heavy" ? 3.6 : 2.8, actions: doorActs(rear, label.toLowerCase().replace(" lid", ""), false) });
+    if (rear === "tailgate") { rearT.cargoOf = v; rearT.cargoName = d.cargoName; }   // load over a closed tailgate
+  }
 
   addTarget(P.fuelCap, {
     id: id("fuel"), name: "Fuel filler", reach: 2.6,
@@ -200,9 +244,9 @@ export function registerTargets(v, rig) {
       actions: (ctx) => slotActions(v, ctx, kind, kind, 1),
     });
   }
-  const cargoName = d.body.style === "pickup" ? "Truck bed" : "Trunk";
+  const cargoName = d.cargoName;
   const cargo = addTarget(P.cargo, {
-    id: id("cargo"), name: cargoName, reach: 3.2, soft: d.body.style === "pickup",
+    id: id("cargo"), name: cargoName, reach: d.cls === "heavy" ? 4 : 3.2, soft: d.body.style === "pickup" || !!d.body.module,
     info: () => ({ note: v.cargo.items.length ? `${v.cargo.items.length} item${v.cargo.items.length > 1 ? "s" : ""} secured` : "empty" }),
     actions: () => [],
   });

@@ -52,6 +52,17 @@ export class Pockets {
   count(type) { return this.slots.reduce((n, s) => n + (s && s.type === type ? s.items.length : 0), 0); }
   // Remove one item of a type (tools consumed by another system); null when there is none
   takeType(type) { const i = this.find(type); return i < 0 ? null : this.take(i); }
+  // Remove a particular item (by id) wherever it is; null when it isn't here
+  removeId(id) {
+    for (let i = 0; i < this.slots.length; i++) {
+      const s = this.slots[i], k = s ? s.items.findIndex((it) => it.id === id) : -1;
+      if (k < 0) continue;
+      const [item] = s.items.splice(k, 1);
+      if (!s.items.length) this.slots[i] = null;
+      return item;
+    }
+    return null;
+  }
   select(i) { if (i >= 0 && i < SLOTS) this.selected = i; return this.selected; }
   get empty() { return this.slots.every((s) => !s); }
   all() { return this.slots.flatMap((s) => (s ? s.items : [])); }

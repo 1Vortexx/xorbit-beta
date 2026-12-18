@@ -2,6 +2,7 @@
 // Pure data + lazily built geometry: nothing touches the DOM at import, so this loads in Node.
 import * as THREE from "three";
 import { ws } from "./core/worldstate.js";
+import { surfaceMap } from "./surfaces.js";
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const up = (needs, k, n) => { needs[k] = clamp((needs[k] ?? 0) + n, 0, 100); };
@@ -9,10 +10,15 @@ const up = (needs, k, n) => { needs[k] = clamp((needs[k] ?? 0) + n, 0, 100); };
 // ───────────────────────────── mesh helpers ─────────────────────────────
 const mats = new Map();
 function M(color, o = {}) {
-  const key = color + "|" + (o.r ?? 0.6) + "|" + (o.m ?? 0) + "|" + (o.a ?? 1) + "|" + (o.e ?? 0);
+  const key = color + "|" + (o.r ?? 0.6) + "|" + (o.m ?? 0) + "|" + (o.a ?? 1) + "|" + (o.e ?? 0) + "|" + (o.surface ?? "");
   let m = mats.get(key);
   if (!m) {
     m = new THREE.MeshStandardMaterial({ color, roughness: o.r ?? 0.6, metalness: o.m ?? 0 });
+    if (o.surface) {
+      m.normalMap = surfaceMap(o.surface, "n");
+      m.normalScale.setScalar(o.surface === "metal" ? 0.82 : 0.33);
+      if (o.surface === "metal") m.map = surfaceMap(o.surface, "c");
+    }
     if (o.a !== undefined && o.a < 1) { m.transparent = true; m.opacity = o.a; m.depthWrite = false; }
     if (o.e) { m.emissive = new THREE.Color(o.e); m.emissiveIntensity = 0.6; }
     mats.set(key, m);
@@ -99,9 +105,9 @@ function withFill(g, item, def, setters) {
 }
 
 // ───────────────────────────── meshes ─────────────────────────────
-const CHROME = () => M(0xc9ced4, { r: 0.25, m: 0.9 });
-const TIN = () => M(0xb4b8bc, { r: 0.35, m: 0.8 });
-const BLACK = () => M(0x16171a, { r: 0.7 });
+const CHROME = () => M(0xc9ced4, { r: 0.32, m: 0.9, surface: "metal" });
+const TIN = () => M(0xb4b8bc, { r: 0.43, m: 0.8, surface: "metal" });
+const BLACK = () => M(0x16171a, { r: 0.7, surface: "rubber" });
 
 function meshWater() {
   const g = new THREE.Group(), clear = M(0x9fd4f2, { r: 0.1, a: 0.55 });
@@ -185,8 +191,10 @@ function meshBandage() {
   return g;
 }
 function meshFuelCan(item) {
-  const g = new THREE.Group(), red = M(0xc8231a, { r: 0.45 });
-  labelBox(g, 0.28, 0.23, 0.18, red, flatLabel("fuelcan", "#c8231a", "FUEL", "10 L", "#ffe24a", "#8f1410"), 0, -0.045, 0);
+  const g = new THREE.Group(), red = M(0xc8231a, { r: 0.51, surface: "metal" });
+  box(g, 0.28, 0.23, 0.18, red, 0, -0.045, 0);
+  const label = flatLabel("fuelcan", "#be2b21", "FUEL", "10 L", "#ffe24a", "#8f1410");
+  for (const side of [-1, 1]) box(g, 0.16, 0.105, 0.001, label, 0, -0.035, side * 0.091);
   box(g, 0.2, 0.03, 0.14, red, -0.03, 0.085, 0);
   // handle
   box(g, 0.14, 0.02, 0.035, red, -0.05, 0.145, 0);
@@ -200,8 +208,10 @@ function meshFuelCan(item) {
   return withFill(g, item, ITEMS.fuelcan, [fill]);
 }
 function meshJerryCan(item) {
-  const g = new THREE.Group(), green = M(0x4a5a2c, { r: 0.55, m: 0.35 }), dk = M(0x3b4823, { r: 0.55, m: 0.35 });
-  labelBox(g, 0.34, 0.37, 0.17, green, flatLabel("jerrycan", "#4a5a2c", "20 L", "FUEL", "#e8e2b0"), 0, -0.045, 0);
+  const g = new THREE.Group(), green = M(0x596835, { r: 0.64, m: 0.35, surface: "metal" }), dk = M(0x3b4823, { r: 0.62, m: 0.35, surface: "metal" });
+  box(g, 0.34, 0.37, 0.17, green, 0, -0.045, 0);
+  const label = flatLabel("jerrycan", "#49562d", "20 L", "FUEL", "#e8e2b0");
+  for (const side of [-1, 1]) box(g, 0.16, 0.075, 0.001, label, 0, 0.079, side * 0.086);
   // pressed X ribs on both faces
   for (const s of [1, -1]) for (const r of [0.75, -0.75]) {
     const rib = box(g, 0.36, 0.022, 0.008, dk, 0, -0.1, s * 0.087);
@@ -218,7 +228,7 @@ function meshJerryCan(item) {
   return withFill(g, item, ITEMS.jerrycan, [fill]);
 }
 function meshOil(item) {
-  const g = new THREE.Group(), body = M(0x23262b, { r: 0.4 });
+  const g = new THREE.Group(), body = M(0x23262b, { r: 0.49, surface: "rubber" });
   labelBox(g, 0.09, 0.16, 0.06, body, flatLabel("oil", "#e2a81a", "OIL", "10W-40  1 L", "#1b1b1b", "#1b1b1b"), 0, -0.03, 0);
   box(g, 0.05, 0.03, 0.05, body, -0.015, 0.065, 0);
   cyl(g, 0.014, 0.014, 0.03, M(0xc8231a, { r: 0.5 }), -0.02, 0.095, 0, 10);
@@ -226,7 +236,7 @@ function meshOil(item) {
   return withFill(g, item, ITEMS.oil, [fill]);
 }
 function meshOilJug(item) {
-  const g = new THREE.Group(), body = M(0x2a2d33, { r: 0.4 });
+  const g = new THREE.Group(), body = M(0x2a2d33, { r: 0.49, surface: "rubber" });
   labelBox(g, 0.19, 0.2, 0.11, body, flatLabel("oiljug", "#d99a12", "MOTOR OIL", "4 L", "#1b1b1b", "#1b1b1b"), 0, -0.04, 0);
   box(g, 0.1, 0.05, 0.1, body, -0.045, 0.085, 0);
   box(g, 0.085, 0.018, 0.03, body, 0.05, 0.1, 0);
@@ -260,7 +270,7 @@ function meshWrench() {
   return g;
 }
 function meshJack() {
-  const g = new THREE.Group(), red = M(0xb3261e, { r: 0.5, m: 0.3 }), steel = M(0x4a4d52, { r: 0.4, m: 0.8 });
+  const g = new THREE.Group(), red = M(0xb3261e, { r: 0.58, m: 0.3, surface: "metal" }), steel = M(0x4a4d52, { r: 0.45, m: 0.8, surface: "metal" });
   box(g, 0.2, 0.012, 0.11, steel, 0, -0.064, 0);
   box(g, 0.1, 0.014, 0.08, steel, 0, 0.063, 0);
   for (const z of [-0.04, 0.04]) for (const [sx, sy] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
@@ -505,6 +515,13 @@ export const ITEMS = {
   radiator: { name: "Radiator", icon: "♨️", kind: "part", mass: 9, size: [0.62, 0.46, 0.1], price: 80, pocket: false, slot: "radiator", fits: ["pickup", "sedan"], makeMesh: meshRadiator },
   wheel_16: { name: "Wheel 16\"", icon: "🛞", kind: "part", mass: 24, size: [0.74, 0.26, 0.74], price: 70, pocket: false, slot: "wheel", fits: ["pickup"], makeMesh: meshWheel(0.74, 0.24) },
   wheel_14: { name: "Wheel 14\"", icon: "🛞", kind: "part", mass: 17, size: [0.62, 0.2, 0.62], price: 55, pocket: false, slot: "wheel", fits: ["sedan"], makeMesh: meshWheel(0.62, 0.19) },
+  engine_v6: { name: "V6 engine", icon: "⚙️", kind: "part", mass: 175, size: [0.66, 0.68, 0.72], price: 0, pocket: false, slot: "engine", fits: [], makeMesh: meshEngine(6, true) },
+  engine_i4s: { name: "1.6 L four-cylinder engine", icon: "⚙️", kind: "part", mass: 105, size: [0.52, 0.6, 0.6], price: 0, pocket: false, slot: "engine", fits: [], makeMesh: meshEngine(4, false) },
+  wheel_13: { name: "Wheel 13\"", icon: "🛞", kind: "part", mass: 14, size: [0.57, 0.18, 0.57], price: 0, pocket: false, slot: "wheel", fits: [], makeMesh: meshWheel(0.57, 0.17) },
+  wheel_15: { name: "Wheel 15\"", icon: "🛞", kind: "part", mass: 21, size: [0.69, 0.22, 0.69], price: 0, pocket: false, slot: "wheel", fits: [], makeMesh: meshWheel(0.69, 0.21) },
+  wheel_16at: { name: "All-terrain wheel", icon: "🛞", kind: "part", mass: 36, size: [0.83, 0.3, 0.83], price: 0, pocket: false, slot: "wheel", fits: [], makeMesh: meshWheel(0.83, 0.3) },
+  wheel_16d: { name: "Dually wheel", icon: "🛞", kind: "part", mass: 31, size: [0.77, 0.22, 0.77], price: 0, pocket: false, slot: "wheel", fits: [], makeMesh: meshWheel(0.77, 0.21) },
+  wheel_225: { name: "Truck wheel 22.5\"", icon: "🛞", kind: "part", mass: 95, size: [1.04, 0.27, 1.04], price: 0, pocket: false, slot: "wheel", fits: [], makeMesh: meshWheel(1.04, 0.27) },
 };
 
 export const FIXED_IDS = ["water", "waterjug", "beans", "jerky", "chips", "soda", "coffee", "medkit", "bandage",
@@ -542,7 +559,7 @@ export const itemsReady = import("./vehicles/components.js")
 
 // What station shops sell
 const STOCK = ["water", "waterjug", "soda", "coffee", "beans", "jerky", "chips", "bandage", "medkit",
-  "fuelcan", "jerrycan", "oil", "oiljug", "coolant", "wrench", "jack", "repairkit", "flashlight", "digimap", "battery", "wheel_16", "wheel_14"];
+  "fuelcan", "jerrycan", "oil", "oiljug", "coolant", "wrench", "jack", "repairkit", "flashlight", "digimap", "battery", "wheel_16", "wheel_14", "wheel_15", "wheel_13"];
 export const SHOP_STOCK = STOCK.map((type) => ({ type, get price() { return ITEMS[type].price; } }));
 
 const LIQUID_KG = { fuel: 0.75, oil: 0.88, coolant: 1.07, water: 1 };

@@ -1,6 +1,7 @@
 // Long Haul – weather: clear, haze, overcast, rain, thunderstorms and dust storms, plus air temperature.
 // Atmospheric but always playable: fog never closes in below MIN_VIS metres.
 import * as THREE from "three";
+import { mountainAtmosphere, n2 } from "./world/base.js";
 
 export const TYPES = {
   //                               fog = fraction of baseFar
@@ -43,6 +44,9 @@ export class Weather {
     this.current = "clear"; this.target = "clear"; this.blend = 1; this.hoursLeft = 5;
     this.p = { ...TYPES.clear };
     this.baseFar = (this.scene.fog && this.scene.fog.far) || 3600;
+    this.altitude = {};
+    this.mountainCloud = 0;
+    this.cloudPass = null;
     this.flash = 0; this.nextBolt = 8; this.onThunder = null; this.thunderIn = -1;
     this.wetness = 0; this.t = 0; this.lite = false;
     this.cloudCol = new THREE.Color(0.62, 0.66, 0.72); this.sandCol = new THREE.Color(0.85, 0.62, 0.38); this.tint = new THREE.Color();
@@ -79,7 +83,7 @@ export class Weather {
   // Air temperature in °C for a time of day (0..1)
   ambient(time) {
     const d = Math.sin(((time - 0.29) / 0.52) * Math.PI);
-    return 16 + 26 * Math.max(0, time > 0.29 && time < 0.81 ? d : 0) + this.p.temp;
+    return 16 + 26 * Math.max(0, time > 0.29 && time < 0.81 ? d : 0) + this.p.temp - (this.altitudeCooling || 0);
   }
   // Advance by in-game hours (also used when skipping time while sleeping)
   advance(hours) {
@@ -98,12 +102,22 @@ export class Weather {
   // Force a type immediately (dev tools, scripted moments)
   set(type) { if (TYPES[type]) { this.current = this.target = type; this.blend = 1; this.hoursLeft = 4; this.advance(0); this.wetness = this.p.rain > 0.05 ? 1 : 0; } }
 
+  // shelter(x, y, z): true where a particle would be indoors (set by main from the world and the campaign)
   update(dt, hours, camera, sky) {
     this.advance(hours);
     this.t += dt;
     const p = this.p;
+    const cp = camera.position;
+    const altitude = mountainAtmosphere(cp.z, cp.y, this.altitude);
+    this.cloudPass = altitude.pass;
+    this.mountainCloud = altitude.cover;
+    this.altitudeCooling = altitude.cover * Math.max(0, cp.y) * 0.0065;
+    const drift = altitude.cover ? n2((cp.x + this.t * 4) / 380, (cp.z + this.t * 1.8) / 520, 487) : 0;
+    const immersion = altitude.inside * (0.94 + drift * 0.08);
+    const rainFall = p.rain * (1 - altitude.above);
+    const dust = p.sand * (1 - altitude.above);
     // lightning
-    if (p.rain > 0.7) {
+    if (rainFall > 0.7) {
       this.nextBolt -= dt;
       if (this.nextBolt <= 0) { this.flash = 1; this.nextBolt = 6 + Math.random() * 16; this.thunderIn = 0.4 + Math.random() * 2.5; }
     }
@@ -112,36 +126,42 @@ export class Weather {
     // hand the sky what it needs for the next frame
     if (sky && sky.wx) {
       const wx = sky.wx;
-      wx.cloud = p.cloud; wx.sand = p.sand; wx.light = p.light; wx.flash = this.flash;
-      wx.tint.copy(this.cloudCol).lerp(this.sandCol, Math.min(1, p.sand * 1.4));
-      wx.haze = (1 - p.fog) * 0.25 * (1 - p.sand);
+      wx.cloud = p.cloud * (1 - 0.67 * altitude.above); wx.sand = dust;
+      wx.light = THREE.MathUtils.lerp(p.light, 0.94, altitude.above) * (1 - immersion * 0.68);
+      wx.flash = this.flash;
+      wx.tint.copy(this.cloudCol).lerp(this.sandCol, Math.min(1, dust * 1.4));
+      wx.haze = (1 - p.fog) * 0.25 * (1 - p.sand) * (1 - altitude.above) + immersion * 0.24;
     }
     // fog: weather scales the clear-day distance; never closer than MIN_VIS
     const fog = this.scene.fog;
-    if (fog) { fog.far = Math.max(MIN_VIS, this.baseFar * p.fog); fog.near = Math.min(fog.far * 0.1, 150) * (1 - 0.8 * p.sand); }
-
-    const cp = camera.position;
-    this.rain.visible = p.rain > 0.02;
+    if (fog) {
+      const clearDistance = this.baseFar * THREE.MathUtils.lerp(p.fog, 1, altitude.above * 0.9);
+      fog.far = Math.max(MIN_VIS, THREE.MathUtils.lerp(clearDistance, 152 / (1 + p.cloud), immersion));
+      fog.near = Math.min(fog.far * 0.1, 150) * (1 - 0.8 * p.sand * (1 - altitude.above));
+    }
+    this.rain.visible = rainFall > 0.02;
     if (this.rain.visible) {
-      this.rainMat.opacity = 0.25 + p.rain * 0.35;
+      this.rainMat.opacity = (0.25 + rainFall * 0.35) * Math.min(1, rainFall * 8);
       this.rain.position.set(cp.x, cp.y, cp.z);
       const fall = this.t * 28, n = this.lite ? 600 : this.rainCount, a = this.rainPos, sd = this.rainSeed, slant = 0.16 + p.rain * 0.1;
       for (let i = 0; i < n; i++) {
         const x = mod(sd[i * 3] - cp.x, BOX) - BOX / 2, z = mod(sd[i * 3 + 2] - cp.z, BOX) - BOX / 2, y = mod(sd[i * 3 + 1] - fall - cp.y, BOX_H) - 10;
         const o = i * 6;
+        if (this.shelter && this.shelter(cp.x + x, cp.y + y, cp.z + z)) { a[o] = a[o + 3] = 0; a[o + 1] = a[o + 4] = -1e4; a[o + 2] = a[o + 5] = 0; continue; }
         a[o] = x; a[o + 1] = y; a[o + 2] = z; a[o + 3] = x + slant; a[o + 4] = y + 1.1; a[o + 5] = z + slant * 0.4;
       }
       this.rain.geometry.attributes.position.needsUpdate = true;
     }
-    this.sand.visible = p.sand > 0.02;
+    this.sand.visible = dust > 0.02;
     if (this.sand.visible) {
-      this.sandMat.opacity = Math.min(0.75, p.sand * 0.8);
+      this.sandMat.opacity = Math.min(0.75, dust * 0.8);
       this.sand.position.set(cp.x, cp.y, cp.z);
       const blow = this.t * 16, n = this.lite ? 500 : this.sandCount, a = this.sandPos, sd = this.sandSeed;
       for (let i = 0; i < n; i++) {
         a[i * 3] = mod(sd[i * 3] + blow - cp.x, BOX) - BOX / 2;
         a[i * 3 + 1] = sd[i * 3 + 1] - 5 + Math.sin(this.t * 2.2 + i) * 0.4;
         a[i * 3 + 2] = mod(sd[i * 3 + 2] + blow * 0.35 - cp.z, BOX) - BOX / 2;
+        if (this.shelter && this.shelter(cp.x + a[i * 3], cp.y + a[i * 3 + 1], cp.z + a[i * 3 + 2])) a[i * 3 + 1] = -1e4;
       }
       this.sand.geometry.attributes.position.needsUpdate = true;
     }

@@ -12,15 +12,28 @@
 // is asleep (in a cab or a bed) or paused: each sleeper sends the hours they want (zz), and when the leader sees all of
 // them asleep it sends "zz" with the longest, and the sleepers wake up that many hours later. Paused players only get
 // the new time (through the leader's clock), not the rest.
+// Everyone sees each other's vehicle as it really is: a "veh" message (sent when anything visible changes, and every
+// few seconds for players who joined late) carries the fitted parts, flat and missing wheels, dents, parts knocked
+// off, a radiator hanging off its mounts, open doors and the cargo; parts that come off fall as debris on every screen.
+// Each "st" also carries the brake lights, engine running, reverse, wheel spin (dust, spray and tyre smoke), engine
+// condition and temperature (engine smoke and steam), and on foot the item in the hands. Everyone is Cal (body.js).
+// Members' trucks can be used like your own: doors, hood, fuel / oil / coolant, parts, repairs, loading and taking
+// cargo, and driving. The owner's game is in charge of its vehicle: everything you do to their truck goes to them as an
+// "op" (main.js applies it and the next "veh" shows the result); cargo you take comes back as "give"; and getting in
+// at the wheel of a truck nobody is driving asks for a "handover": the owner's game hands the whole vehicle over and
+// from then on it is yours (saved with your journey) and they see you driving it.
 import * as THREE from "three";
 import { Channel } from "./net/realtime.js";
 import { Vehicle } from "./vehicles/vehicle.js";
 import { buildVisual } from "./vehicles/models.js";
 import { VEHICLES } from "./vehicles/defs.js";
 import { Body } from "./body.js";
-import { addTarget, removeTarget } from "./core/targets.js";
+import { addTarget, removeTarget, removeAllUnder } from "./core/targets.js";
 import { Voice } from "./net/voice.js";
-import { heightAt } from "./world/terrain.js";
+import { heightAt, surfaceAt } from "./world/terrain.js";
+import { SLOTS } from "./vehicles/defs.js";
+import { sfx } from "./core/bus.js";
+import { buildMesh, ITEMS, itemLabel } from "./items.js";
 import { esc, fmtDist } from "./ui/icons.js";
 
 export const MAX_MEMBERS = 6;
@@ -31,6 +44,22 @@ const STALE_PAUSED = 180;      // …or, when their last word was that they paus
 const PAUSED_EVERY = 2000;     // ms between "still here, paused" messages
 const FAR = 1500;              // metres beyond which ghosts are hidden
 const JOIN_TIMEOUT = 10000;
+const VEH_EVERY = 5000;        // ms between full vehicle-state messages when nothing changed (late joiners catch up)
+const VEH_MIN = 300;           // ms between vehicle-state messages when it keeps changing (a crash in progress)
+
+// Everything visible about a vehicle that isn't where it is (see Ghost.applyVeh)
+export function vehState(v) {
+  const slots = {};
+  for (const k of SLOTS) slots[k] = v.slots[k] ? { ...v.slots[k] } : null;
+  const r3 = (a) => a.map((x) => Math.round(x * 1000) / 1000);
+  return {
+    vid: v.id, slots, body: Math.round(v.bodyCond),
+    dents: v.dents.map((dn) => ({ p: r3(dn.p), n: r3(dn.n), r: Math.round(dn.r * 1000) / 1000, depth: Math.round(dn.depth * 1000) / 1000 })),
+    lost: Object.keys(v.lost || {}).filter((k) => v.lost[k]), rl: v.radLoose ? 1 : 0, lk: v.radLoose && v.coolant > 0 ? 1 : 0,
+    doors: Object.fromEntries(Object.entries(v.doorTarget).map(([k, t]) => [k, t > 0.5 ? 1 : 0])),
+    cargo: (v.cargo?.items || []).filter((c) => c && c.item).map((c) => ({ item: c.item, lpos: r3(c.lpos), lyaw: Math.round((c.lyaw || 0) * 1000) / 1000 })),
+  };
+}
 
 export function newCode() {
   const a = crypto.getRandomValues(new Uint8Array(5));
@@ -38,8 +67,11 @@ export function newCode() {
 }
 export const cleanCode = (s) => String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 5);
 
-const now = () => performance.now() / 1000;     // real seconds: keeps counting while the tab is in the background
+const now = () => performance.now() / 1000;
+const UP = new THREE.Vector3(0, 1, 0), _wp = new THREE.Vector3();
+const fluids = (v) => [r1(v.fuel), r1(v.oil), r1(v.coolant), r2(v.waterFrac || 0)];     // real seconds: keeps counting while the tab is in the background
 const r2 = (v) => Math.round(v * 100) / 100;
+const r1 = (v) => Math.round(v * 10) / 10;
 const r4 = (v) => Math.round(v * 10000) / 10000;
 
 // A name tag that keeps its size on screen. paused: a pause sign after the name; talking: green, with a speaker
@@ -66,11 +98,13 @@ function makeTag(name, paused, talking) {
 }
 function disposeTag(t) { t.material.map.dispose(); t.material.dispose(); }
 
-class Ghost {
+export class Ghost {
   constructor(root, id, name, convoy) {
     this.root = root; this.id = id; this.name = name; this.convoy = convoy;
     this.snaps = [];           // { t (local seconds), s (message) }
-    this.car = null; this.carKey = ""; this.body = new Body(root, name);
+    this.car = null; this.carKey = ""; this.body = new Body(root, name, { cal: true });
+    this.veh = null;           // the latest "veh" message from this member
+    this.cargoKey = ""; this.cargoMeshes = [];
     this.paused = false; this.talking = false;
     this.tag = makeTag("@" + name, false, false);
     root.add(this.tag);
@@ -101,33 +135,117 @@ class Ghost {
     return { m: a.s.m, p, q, yaw, speed: Math.abs(a.s.sp || 0), s: last };
   }
   carFor(s) {
-    const key = `${s.vt}|${s.pa}|${s.vs}|${s.w}`;
+    const key = `${s.vt}|${s.pa}|${s.vs}|${s.w}|${s.vi || ""}`;
     if (this.car && this.carKey === key) return this.car;
     this.dropCar();
     const v = new Vehicle({ id: "convoy:" + this.id, type: VEHICLES[s.vt] ? s.vt : "pickup", seed: s.vs || 1, paint: s.pa, wearLook: s.w });
+    v.ghost = true; v.vid = s.vi || null;
     v.rig = buildVisual(v);
     this.root.add(v.mesh);
+    this.car = v; this.carKey = key;
+    this.convoy.proxyVehicle?.(v, this.id);       // its doors, caps, parts and seats work (main.js)
+    if (this.veh) this.applyVeh(this.veh, true);
     // "Ride with @name" when you walk up to it
     const target = this.convoy.rideTarget && this.convoy.rideTarget(this.id);
     if (target) addTarget(v.mesh, target);
-    this.car = v; this.carKey = key;
     return v;
+  }
+  // The member's vehicle state ("veh", see vehState) onto their truck here. first: just built (no debris, no noise)
+  applyVeh(st, first = false) {
+    this.veh = st;
+    const v = this.car;
+    if (!v || !v.rig || (st.vid && v.vid && st.vid !== v.vid)) return;
+    const was = v._vehApplied;
+    v._vehApplied = st;
+    // Fitted parts, flat and missing wheels
+    let partsChanged = !was || first;
+    for (const k of SLOTS) {
+      const a = st.slots?.[k] || null, b = v.slots[k] || null;
+      if (JSON.stringify(a) !== JSON.stringify(b)) { v.slots[k] = a ? { ...a } : null; partsChanged = true; }
+    }
+    if (partsChanged) v.rig.slotsChanged();
+    v.bodyCond = st.body ?? v.bodyCond;
+    // Dents: rebuilt from the undamaged shape whenever they change, with a crunch if it happened just now
+    const dents = Array.isArray(st.dents) ? st.dents : [];
+    if (JSON.stringify(dents) !== JSON.stringify(v.dents)) {
+      v.dents = dents.map((dn) => ({ p: dn.p.slice(), n: dn.n.slice(), r: dn.r, depth: dn.depth }));
+      v.dentsReset = true;
+      if (!first && was) sfx("metal_crunch", { pos: v.pos, vol: 0.8 });
+    }
+    // Parts knocked off: the newly lost ones fall off here too
+    const lost = new Set(Array.isArray(st.lost) ? st.lost : []);
+    for (const k of lost) if (!v.lost[k]) { v.lost[k] = true; if (!first && was) v.rig.detach?.(k); }
+    for (const k of Object.keys(v.lost)) if (!lost.has(k)) delete v.lost[k];
+    v.rig.syncLost?.();
+    v.radLoose = !!st.rl; v.coolant = st.lk ? 1 : 0;
+    for (const [k, t] of Object.entries(st.doors || {})) if (k in v.doorTarget) { v.doorTarget[k] = t ? 1 : 0; if (first) v.doors[k] = v.doorTarget[k]; }
+    // Cargo in the bed / boot
+    const ck = JSON.stringify(st.cargo || []);
+    if (ck !== this.cargoKey) {
+      this.cargoKey = ck;
+      this.dropCargo();
+      v.cargo.items = [];
+      for (const c of st.cargo || []) {
+        if (!c || !c.item || !ITEMS[c.item.type] || !Array.isArray(c.lpos)) continue;
+        const m = buildMesh(c.item);
+        m.position.fromArray(c.lpos); m.quaternion.setFromAxisAngle(UP, c.lyaw || 0);
+        v.mesh.add(m); this.cargoMeshes.push(m);
+        v.cargo.items.push({ item: c.item, lpos: c.lpos, lyaw: c.lyaw || 0 });      // so loading more finds the free space
+        // Take it out: the owner's game lets go of it and hands it over ("give")
+        const id = this.id, item = c.item, convoy = this.convoy;
+        addTarget(m, { id: "convoy-cargo:" + item.id, name: () => itemLabel(item), reach: 3.2,
+          actions: () => [{ key: "use", label: "Take", run: () => convoy.request(id, { op: "take", vid: v.vid, item: item.id }) }] });
+      }
+    }
+  }
+  dropCargo() {
+    for (const m of this.cargoMeshes) { removeTarget(m); m.removeFromParent(); m.traverse((c) => c.geometry?.dispose()); }
+    this.cargoMeshes = [];
+  }
+  // Live details from "st" (driving or parked): lights, brakes, engine, reverse, wheel spin for the tyre effects
+  live(v, s, dt) {
+    v.lights = !!s.l; v.brake = s.bk ? 1 : 0; v.ign = s.rn ? "running" : "off";
+    v.sel = s.rv ? "R" : "D"; v.gear = s.rv ? -1 : 1;
+    // The engine as it sounds (main.js feeds these to the audio): revs, load, throttle; the horn from where it is
+    v.throttle = typeof s.th === "number" ? s.th : s.rn && Math.abs(v.speed) > 0.3 ? 0.5 : 0;
+    v.load = typeof s.ld === "number" ? s.ld : v.throttle;
+    v.rpm = typeof s.rp === "number" ? s.rp : s.rn ? (v.engineSpec?.idle || 800) : 0;
+    const t = performance.now();
+    if (s.hn && (this._hornAt == null || t - this._hornAt > 420)) { this._hornAt = t; sfx("npc_horn", { pos: v.pos, dur: 0.5 }); }
+    if (v.slots.engine && typeof s.ec === "number") v.slots.engine.cond = s.ec;
+    if (typeof s.tp === "number") v.temp = s.tp;
+    if (Array.isArray(s.fl)) { v.fuel = s.fl[0]; v.oil = s.fl[1]; v.coolant = s.fl[2]; v.waterFrac = s.fl[3] || 0; }
+    // Seats: the owner at the wheel while they drive it; the ones they report taken (riders, hitchhikers)
+    if (v.seats) for (const k of Object.keys(v.seats)) v.seats[k] = k === "driver" ? (s.dr ? "convoy:" + this.id : null) : (Array.isArray(s.fs) && !s.fs.includes(k) && s.dr ? "taken" : null);
+    // Tyre effects (js/tyrefx.js) read the wheels: contact, the ground under each, and how much it spins
+    const ws = Array.isArray(s.ws) ? s.ws : [];
+    v.wheels.forEach((w, i) => {
+      const item = v.slots[["wheelFL", "wheelFR", "wheelRL", "wheelRR"][i]];
+      w.contact = !!item && s.ar !== 1;
+      _wp.set(w.x, 0, w.z).applyQuaternion(v.quat).add(v.pos);
+      w.surface = surfaceAt(_wp.x, _wp.z);
+      w.slip = ws[i] || 0; w.sink = 0;
+    });
+    if (v.radLoose && v.coolant > 0) v.leaked = (v.leaked || 0) + dt * 0.11;   // the puddle under a stopped truck grows
   }
   // The rig owns what it built; shared vehicle geometry and materials stay alive for the real vehicles
   dropCar() {
     if (!this.car) return;
+    this.dropCargo(); this.cargoKey = "";
     if (this.body.mesh.parent === this.car.mesh) this.root.add(this.body.mesh);
-    removeTarget(this.car.mesh);
+    removeTarget(this.car.mesh); removeAllUnder(this.car.mesh);
     this.car.rig?.dispose(); this.root.remove(this.car.mesh); this.car = null;
   }
   // The truck this member left behind (s.pk), standing where they parked it; hidden if they sent none
   park(s, focus) {
     const k = s.pk;
-    if (!k) { if (this.car) this.car.mesh.visible = false; return; }
+    // Gone: nothing parked, or just handed over to this player (their own truck now stands there)
+    if (!k || (k.vi && k.vi === this.handedVid)) { if (this.car) this.car.mesh.visible = false; return; }
     const v = this.carFor(k);
     if (this.body.mesh.parent === v.mesh) this.root.add(this.body.mesh);
     v.pos.fromArray(k.p); v.quat.fromArray(k.q); v.vel.set(0, 0, 0);
-    v.speed = 0; v.steer = k.st || 0; v.lights = !!k.l;
+    v.speed = 0; v.steer = k.st || 0;
+    this.live(v, { l: k.l, fl: k.fl, ec: k.ec }, 0);
     v.update(0);
     v.mesh.visible = !(focus && v.pos.distanceTo(focus) > FAR);
   }
@@ -158,7 +276,8 @@ class Ghost {
       const v = this.carFor(st.s);
       v.pos.copy(st.p); if (st.q) v.quat.copy(st.q);
       if (st.s.v) v.vel.fromArray(st.s.v);
-      v.steer = st.s.st || 0; v.lights = !!st.s.l; v.speed = st.s.ps ? 0 : st.s.sp || 0;
+      v.steer = st.s.st || 0; v.speed = st.s.ps ? 0 : st.s.sp || 0;
+      this.live(v, { ...st.s, dr: 1 }, dt);
       for (const w of v.wheels) w.spin += (v.speed / v.def.wheelR) * dt;
       v.update(dt);
       v.mesh.visible = !far;
@@ -167,7 +286,9 @@ class Ghost {
     } else {
       this.park(st.s, focus);
       st.p.y = heightAt(st.p.x, st.p.z);
-      this.body.update(dt, { pos: st.p, yaw: st.yaw, speed: st.s.ps ? 0 : st.speed, crawl: !!st.s.cr });
+      const hd = st.s.hd;
+      this.body.update(dt, { pos: st.p, yaw: st.yaw, speed: st.s.ps ? 0 : st.speed, crawl: !!st.s.cr,
+        hold: hd && hd.it ? { item: hd.it, o: hd.o, q: hd.q } : null });
       this.tag.position.set(st.p.x, st.p.y + 2.15, st.p.z);
     }
     this.body.show(far ? "hidden" : "full");
@@ -186,8 +307,13 @@ export class Convoy {
   // localVehicle(): the vehicle this player drives (riders sit in it); rideTarget(memberId): the interaction target
   // for a member's truck; onNotice(text): someone got in or out; onClock({ tm, wx }): adopt the leader's time of day
   // and weather; onSleep(hours): everyone is asleep, skip ahead
-  constructor({ root, onChange, localVehicle, rideTarget, onNotice, onClock, onSleep } = {}) {
+  // proxyVehicle(v, memberId): make a member's truck usable (main.js); onOp(fromId, op): someone did something to this
+  // player's vehicle; onGive(item, fromId): an item handed over; onDeny(msg, fromId): a request was refused;
+  // onHandover(rec, fromId): a vehicle is now this player's
+  constructor({ root, onChange, localVehicle, rideTarget, onNotice, onClock, onSleep, proxyVehicle, onOp, onGive, onDeny, onHandover } = {}) {
     this.root = root; this.onChange = onChange || (() => {});
+    this.proxyVehicle = proxyVehicle || null; this.onOp = onOp || (() => {}); this.onGive = onGive || (() => {});
+    this.onDeny = onDeny || (() => {}); this.onHandover = onHandover || (() => {});
     this.onClock = onClock || (() => {}); this.onSleep = onSleep || (() => {});
     this.localVehicle = localVehicle || (() => null); this.rideTarget = rideTarget || null; this.onNotice = onNotice || (() => {});
     this.claims = new Map();     // memberId → { v, seat }: seats held in this player's vehicle for riders
@@ -284,10 +410,26 @@ export class Convoy {
       const zz = p.zz || 0;
       if (zz && !m.zz && p.seed === this.mySeed) this.onNotice(`@${m.name} is asleep. Everyone has to sleep to skip ahead.`);
       m.zz = zz;
+      // Their radio while they drive (music.js radioShare), with when it arrived so riders can keep in step
+      const ra = p.m === "car" && p.ra && typeof p.ra === "object" ? p.ra : null;
+      m.radio = ra && (ra.o || (typeof ra.l === "string" && /^[0-9a-f-]{8,64}$/i.test(ra.l)) || (typeof ra.k === "string" && ra.k.length < 600 && typeof ra.t === "number" && ra.t >= 0)) ? ra : null;
+      m.radioAt = performance.now();
       if (this.mySeed != null && p.seed !== this.mySeed) { if (m.ghost) { m.ghost.dispose(); m.ghost = null; } return; }
-      if (!m.ghost && this.root) m.ghost = new Ghost(this.root, m.id, m.name, this);
+      if (!m.ghost && this.root) { m.ghost = new Ghost(this.root, m.id, m.name, this); if (m.vehPending) { m.ghost.veh = m.vehPending; m.vehPending = null; } }
       if (m.ghost) m.ghost.push(now(), p);
       if (p.tm !== undefined && !p.ps && this.leader() === p.id) this.onClock(p);
+    } else if (ev === "op") {
+      if (p.to === this.me.id) this.onOp(p.id, p);
+    } else if (ev === "give") {
+      if (p.to === this.me.id && p.item) this.onGive(p.item, p.id);
+    } else if (ev === "deny") {
+      if (p.to === this.me.id) this.onDeny(p, p.id);
+    } else if (ev === "handover") {
+      if (p.to === this.me.id && p.rec) { const m = this.members.get(p.id); if (m?.ghost) m.ghost.handedVid = p.rec.id; this.onHandover(p.rec, p.id); }
+    } else if (ev === "veh") {
+      const m = this.members.get(p.id);
+      if (m && m.ghost) m.ghost.applyVeh(p);
+      else if (m) m.vehPending = p;
     } else if (ev === "zz") {
       if (this.mySeed != null && p.seed === this.mySeed && p.h > 0) this.onSleep(p.h);
     } else if (ev === "rtc") {
@@ -308,11 +450,13 @@ export class Convoy {
       this._liveAt = performance.now();
       // 4×/s while moving, once a second when standing still
       this._sendT -= dt;
-      if (this._sendT <= 0 || (local.zz || 0) !== this._zz) {     // falling asleep or getting up goes out at once
-        this._zz = local.zz || 0;
+      // Falling asleep or getting up, and the horn, go out at once
+      if (this._sendT <= 0 || (local.zz || 0) !== this._zz || !!local.hn !== !!this._hn || (local.hn && performance.now() - this._sentAt > 380)) {
+        this._zz = local.zz || 0; this._hn = !!local.hn;
         this._sendT = Math.abs(local.sp || 0) > 0.3 ? 0.25 : 1;
         this.post(this._last);
       }
+      this.sendVeh(local.veh);
     }
     const t = now();
     let changed = false;
@@ -356,6 +500,26 @@ export class Convoy {
   }
 
   post(o) { this._sentAt = performance.now(); this.channel.send("st", o); }
+  // This player's vehicle (driving it or parked): its state when it changed, and every few seconds anyway
+  sendVeh(v) {
+    if (!v) return;
+    const t = performance.now();
+    if (t - (this._vehAt || 0) < VEH_MIN) return;
+    const st = vehState(v), key = JSON.stringify(st);
+    if (key === this._vehKey && t - this._vehAt < VEH_EVERY) return;
+    this._vehKey = key; this._vehAt = t;
+    this.channel.send("veh", { id: this.me.id, ...st });
+  }
+  // To one member: something done to their vehicle ("op"), or an answer to them (give / deny / handover)
+  request(to, op) { if (this.channel) this.channel.send("op", { ...op, id: this.me.id, to }); }
+  reply(to, ev, data) { if (this.channel) this.channel.send(ev, { ...data, id: this.me.id, to }); }
+  nameOf(id) { return this.members.get(id)?.name || "driver"; }
+  // Members' trucks drawn here, for the tyre and engine-smoke effects
+  ghostVehicles() {
+    const out = [];
+    for (const m of this.members.values()) { const car = m.ghost?.car; if (car && car.mesh.visible) out.push(car); }
+    return out;
+  }
   // Paused: where this player stopped, flagged, every couple of seconds
   keepAlive() {
     if (!this.channel || !this._last) return;
@@ -369,10 +533,29 @@ export class Convoy {
     if (this.voice.on) o.vc = 1;
     if (l.zz) o.zz = r2(l.zz);
     if (l.tm !== undefined) { o.tm = r4(l.tm); o.wx = l.wx; }
-    if (l.pk) { const k = l.pk; o.pk = { p: [r2(k.pos.x), r2(k.pos.y), r2(k.pos.z)], q: [r4(k.quat.x), r4(k.quat.y), r4(k.quat.z), r4(k.quat.w)], vt: k.type, pa: k.paint, vs: k.seed, w: r2(k.wearLook), st: r2(k.steer || 0), l: k.lights ? 1 : 0 }; }
-    if (l.m === "car") Object.assign(o, { q: [r4(l.q.x), r4(l.q.y), r4(l.q.z), r4(l.q.w)], vt: l.vt, pa: l.pa, vs: l.vs, w: r2(l.w), st: r2(l.st), l: l.l ? 1 : 0, fs: l.fs || [] });
+    if (l.pk) { const k = l.pk; o.pk = { p: [r2(k.pos.x), r2(k.pos.y), r2(k.pos.z)], q: [r4(k.quat.x), r4(k.quat.y), r4(k.quat.z), r4(k.quat.w)], vt: k.type, pa: k.paint, vs: k.seed, w: r2(k.wearLook), st: r2(k.steer || 0), l: k.lights ? 1 : 0, vi: k.id }; if (typeof k.fuel === "number") o.pk.fl = fluids(k); if (k.slots?.engine) o.pk.ec = Math.round(k.slots.engine.cond); }
+    if (l.m === "car") {
+      const c = l.car;
+      Object.assign(o, { q: [r4(l.q.x), r4(l.q.y), r4(l.q.z), r4(l.q.w)], vt: l.vt, pa: l.pa, vs: l.vs, w: r2(l.w), st: r2(l.st), l: l.l ? 1 : 0, fs: l.fs || [] });
+      if (c) {
+        o.vi = c.id;
+        if (c.brake > 0.1) o.bk = 1;
+        if (c.running) o.rn = 1;
+        if (c.gear < 0 || c.sel === "R") o.rv = 1;
+        if (c.slots.engine) o.ec = Math.round(c.slots.engine.cond);
+        o.tp = Math.round(c.temp); o.fl = fluids(c);
+        o.rp = Math.round(c.rpm / 10) * 10; o.ld = r2(c.load || 0); o.th = r2(c.throttle || 0);
+        if (l.hn) o.hn = 1;
+        if (l.ra) o.ra = l.ra.o ? { o: 1 } : l.ra.l ? { l: l.ra.l } : { k: l.ra.k, t: l.ra.t };   // the radio, for anyone riding along
+        o.ws = c.wheels.map((w) => Math.round((w.contact ? w.slip || 0 : 0) * 10) / 10);
+        if (c.wheels.every((w) => !w.contact)) o.ar = 1;          // airborne: no dust
+      }
+    }
     else if (l.m === "ride") Object.assign(o, { h: l.host, se: l.seat });
-    else { o.yaw = r2(l.yaw); if (l.cr) o.cr = 1; }
+    else {
+      o.yaw = r2(l.yaw); if (l.cr) o.cr = 1;
+      if (l.hd) o.hd = { it: l.hd.item, o: l.hd.o.map(r2), q: l.hd.q.map(r4) };
+    }
     return o;
   }
 
@@ -382,6 +565,11 @@ export class Convoy {
     if (this.me && id === this.me.id) return this.localVehicle();
     const m = this.members.get(id);
     return m && m.ghost && m.ghost.car && m.st && m.st.m === "car" ? m.ghost.car : null;
+  }
+  // What a member's radio is playing while they drive: { s, at } for music.follow, or null
+  radioOf(id) {
+    const m = this.members.get(id);
+    return m && m.st && m.st.m === "car" ? { s: m.radio || null, at: m.radioAt || 0 } : null;
   }
   // A seat a rider could take in a member's truck: one the driver reports free and no other rider has taken
   freeSeat(id) {
@@ -457,7 +645,7 @@ export class Convoy {
       this.panel.setAttribute("aria-live", "polite");
     }
     // In the HUD's top-left column, under the status plate and the minimap
-    const host = document.querySelector("#hud .hud-tl") || document.body;
+    const host = document.querySelector("#hud .h-tl") || document.body;
     if (this.panel.parentNode !== host) host.appendChild(this.panel);
     if (!this.channel) { this.panel.hidden = true; return; }
     this._pt = (this._pt || 0) - 1;

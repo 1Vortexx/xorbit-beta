@@ -44,15 +44,16 @@ export function beginCrank(v) {
     return false;
   }
   v.ign = "cranking";
-  sfx("crank", { pos: v.pos });
+  sfx("crank", { pos: v.pos, diesel: !!ENGINES[e.type]?.diesel, engineType: e.type });
   const cold = clamp((40 - v.temp) / 60, 0, 1);
   v.crankT = 0.65 + (1 - e.cond / 100) * 0.9 + cold * 0.3 + (batteryCharge(v) < 30 ? 0.5 : 0);
   return true;
 }
 
 export function stopEngine(v, to = "off") {
-  if (v.ign === "running") sfx("engine_stop", { pos: v.pos });
-  else if (v.ign === "cranking") sfx("engine_fail", { pos: v.pos });
+  const diesel = !!v.engineSpec?.diesel;
+  if (v.ign === "running") sfx("engine_stop", { pos: v.pos, diesel });
+  else if (v.ign === "cranking") sfx("engine_fail", { pos: v.pos, diesel });
   v.ign = to; v.crankT = 0; v.charging = false;
 }
 
@@ -66,13 +67,22 @@ export function powertrainStep(v, dt, gas, env) {
     const b = v.slots.battery;
     if (b) b.charge = Math.max(0, (b.charge ?? 100) - 3.2 * dt);
     v.crankT -= dt;
-    v.rpm += (210 + 40 * Math.sin(v.time * 31) - v.rpm) * Math.min(1, dt * 12);
+    const batFrac = clamp((batteryCharge(v) - 8) / 45, 0, 1);
+    const cold = clamp((35 - v.temp) / 45, 0, 1);
+    const baseCrank = (spec.diesel ? 165 : 215) * (0.72 + 0.28 * batFrac) * (1 - 0.16 * cold);
+    const crankTarget = baseCrank + 38 * Math.sin(v.time * (baseCrank / 60) * (spec.cyl || 6) * Math.PI);
+    v.rpm += (crankTarget - v.rpm) * Math.min(1, dt * 14);
     if (!b || batteryCharge(v) < 4 || !e) { stopEngine(v, "on"); v._crankCool = 1.5; v.say(startProblem(v) || "The starter gave up.", "warn", "ign"); }
     else if (v.crankT <= 0) {
       const why = startProblem(v);
       const chance = why ? 0 : 0.55 + e.cond / 200 - (batteryCharge(v) < 25 ? 0.2 : 0);
-      if (!why && v.rand() < chance) { sfx("engine_catch", { pos: v.pos }); v.ign = "running"; v.rpm = Math.max(v.rpm, spec.idle * 0.8); v.shiftT = 0; }
-      else { stopEngine(v, "on"); v._crankCool = 1.5; v.say(why || "The engine coughed but did not catch. Try again.", "warn", "ign"); }
+      if (!why && v.rand() < chance) {
+        const catchCold = clamp((45 - v.temp) / 60, 0, 1);
+        sfx("engine_catch", { pos: v.pos, diesel: !!spec.diesel, engineType: e.type });
+        v.ign = "running";
+        v.rpm = Math.max(v.rpm, spec.idle * (1.45 + 0.32 * catchCold));
+        v.shiftT = 0;
+      } else { stopEngine(v, "on"); v._crankCool = 1.5; v.say(why || "The engine coughed but did not catch. Try again.", "warn", "ign"); }
     }
   }
 
@@ -104,10 +114,11 @@ export function powertrainStep(v, dt, gas, env) {
     else {
       if (v.gear < 1) { v.gear = 1; }
       if (v.shiftT <= 0) {
-        const wr = speedAbs * k * ratioOf(v.gear);
+        // A manual box shifted for you still has to dip the clutch: longer gaps with no drive at all
+        const wr = speedAbs * k * ratioOf(v.gear), man = def.trans === "manual";
         const up = lerp(0.46, 0.93, gas) * spec.redline;
-        if (v.gear < n && wr > up) { v.gear++; v.shiftT = 0.35; }
-        else if (v.gear > 1 && wr < lerp(0.24, 0.5, gas) * spec.redline && speedAbs * k * ratioOf(v.gear - 1) < up * 0.88) { v.gear--; v.shiftT = 0.3; }
+        if (v.gear < n && wr > up) { v.gear++; v.shiftT = man ? 0.55 : 0.35; }
+        else if (v.gear > 1 && wr < lerp(0.24, 0.5, gas) * spec.redline && speedAbs * k * ratioOf(v.gear - 1) < up * 0.88) { v.gear--; v.shiftT = man ? 0.45 : 0.3; }
       }
     }
   }
@@ -115,18 +126,22 @@ export function powertrainStep(v, dt, gas, env) {
   const wheelRpm = speedAbs * k * ratio;
 
   // ── Engine speed through a torque converter / forgiving automatic clutch ──
-  let thr = gas * (v.shiftT > 0 ? 0.35 : 1);
+  let thr = gas * (v.shiftT > 0 ? (def.trans === "manual" ? 0 : 0.35) : 1);
   const power = (0.5 + 0.5 * Math.min(1, e.cond / 60)) * (v.temp > OVERHEAT ? 0.7 : 1) * (v.oilPressure < 0.25 ? 0.85 : 1);
   let target;
-  if (ratio === 0) target = spec.idle + thr * (spec.redline * 0.96 - spec.idle);
+  if (ratio === 0) target = spec.idle + thr * (spec.redline * (spec.diesel ? 0.99 : 1.025) - spec.idle);
   else target = Math.max(spec.idle + thr * (def.stall - spec.idle) + v.slip * 700 * thr, wheelRpm);
   // Rough idle on a tired engine
   if (e.cond < 45) target += Math.sin(v.time * 9.1) * Math.sin(v.time * 2.3) * (45 - e.cond) * 3;
-  const d = target - v.rpm;
-  v.rpm += clamp(d, -3200 * dt, (ratio === 0 ? 5200 : 4200) * dt);
+  // How fast the crank can change speed: light fours spin up eagerly, a big diesel's flywheel takes its time
+  const d = target - v.rpm, kI = Math.sqrt(0.28 / (spec.inertia || 0.28));
+  v.rpm += clamp(d, -3200 * kI * dt, (ratio === 0 ? 5200 : 4200) * kI * dt);
   if (ratio !== 0 && v.rpm < wheelRpm) v.rpm = wheelRpm;
   let cut = false;
-  if (v.rpm > spec.redline) { cut = true; if (ratio === 0) v.rpm = spec.redline; }
+  if (v.rpm > spec.redline) {
+    cut = true;
+    if (ratio === 0) v.rpm = spec.diesel ? spec.redline : spec.redline - (v.rpm - spec.redline) * 1.4 - 90;
+  }
 
   let T = 0, engineT = 0;
   if (ratio !== 0) {
@@ -180,7 +195,10 @@ export function conditionStep(v, dt, env, dist) {
   if (!rad && v.coolant > 0) v.coolant = 0;
   const heat = running ? lerp(spec.heat[0], spec.heat[1], v.load) * (1 + 0.25 * sand) : 0;
   const coolFrac = rad ? Math.min(1, v.coolant / (def.coolantCap * 0.9)) : 0;
-  const radEff = coolFrac * (rad ? 0.5 + 0.5 * Math.min(1, rad.cond / 50) : 0) * (0.65 + 0.35 * Math.min(1, speedAbs / 18)) * (1 - 0.3 * sand);
+  const radEff = coolFrac * (rad ? 0.5 + 0.5 * Math.min(1, rad.cond / 50) : 0) * (0.65 + 0.35 * Math.min(1, speedAbs / 18)) * (1 - 0.3 * sand)
+    * (v.radLoose ? 0.6 : 1);                       // hanging off its mounts: kinked hoses, no shroud
+  // Knocked off its mounts (breakage.js): a cracked tank and a pulled hose drain it in a minute or two, engine on or off
+  if (rad && v.radLoose && v.coolant > 0) { const was = v.coolant; v.coolant = Math.max(0, v.coolant - def.coolantCap / 80 * dt); v.leaked = (v.leaked || 0) + was - v.coolant; }
   const dT = v.temp - ambient;
   const open = clamp((v.temp - THERMOSTAT) / 10, 0, 1);
   const cool = (0.003 + (running ? 0 : 0.002) + 0.0228 * radEff * open) * dT;
@@ -303,7 +321,7 @@ export function warnings(v) {
   const of = v.oil / def.oilCap;
   if (e) { if (of < 0.2) push("oil", "crit", "No oil pressure"); else if (of < 0.4) push("oil", "warn", "Oil level low"); }
   const cf = v.coolant / def.coolantCap;
-  if (!v.slots.radiator) push("coolant", "crit", "No radiator"); else if (cf < 0.25) push("coolant", "crit", "Coolant nearly gone"); else if (cf < 0.55) push("coolant", "warn", "Coolant low");
+  if (!v.slots.radiator) push("coolant", "crit", "No radiator"); else if (v.radLoose) push("coolant", "crit", v.coolant > 0 ? "Radiator loose: leaking coolant" : "Radiator loose: coolant gone"); else if (cf < 0.25) push("coolant", "crit", "Coolant nearly gone"); else if (cf < 0.55) push("coolant", "warn", "Coolant low");
   if (!v.slots.battery) push("battery", "crit", "No battery");
   else { const c = batteryCharge(v); if (c < 8) push("battery", "crit", "Battery dead"); else if (c < 25 || (v.ign === "running" && !v.charging)) push("battery", "warn", "Battery low"); }
   let tyre = null;

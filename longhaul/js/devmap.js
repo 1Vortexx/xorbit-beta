@@ -1,6 +1,6 @@
 // Long Haul – dev map: a throwaway journey for testing items. The player stands at a firing range a few hundred
 // metres down the road from home, with every loose item laid out in rows, practice targets downrange and one of
-// each vehicle on the shoulder. Never saved. Shown on the main menu on localhost or with ?dev=1.
+// each vehicle on the shoulder. Never saved. Shown on the main menu on localhost, on longhaul.tophatinteractive.co (for now) or with ?dev=1.
 //   7  respawn the targets      8  refill: full magazines, ammo boxes, health, needs, cash
 //   9  spawn the next vehicle in front of you      0  show / hide this help
 import * as THREE from "three";
@@ -8,13 +8,16 @@ import { ITEMS, makeItem } from "./items.js";
 import { roadX, roadDir } from "./world/base.js";
 import { sitesBetween } from "./world/sites.js";
 import { notify } from "./core/bus.js";
+import { VEHICLE_TYPES, VEHICLES as DEFS } from "./vehicles/defs.js";
 
-export const DEV_AVAILABLE = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)
+// For now the dev map is also open to everyone on the live site (longhaul.tophatinteractive.co, the desktop app too).
+// Take that hostname out again to hide it.
+export const DEV_AVAILABLE = /^(localhost|127\.0\.0\.1|\[::1\]|longhaul\.tophatinteractive\.co)$/.test(location.hostname)
   || new URLSearchParams(location.search).get("dev") === "1";
 export const DEV_SEED = "devmap";
 
 const TARGETS = [[8, -2], [8, 2], [15, 0], [25, -4], [25, 4], [40, 0], [70, 0]];     // [metres downrange, metres right]
-const VEHICLES = ["pickup", "poopmobile", "sedan", "meridian"];
+const VEHICLES = VEHICLE_TYPES;
 const ROW = 0.75;                                                                 // spacing of the laid-out items
 
 let ctx = null, help = null, keyFn = null, frame = null, targets = [], nextVehicle = 0;
@@ -61,8 +64,13 @@ export const devmap = {
 
     this.spawnTargets();
     // One of each vehicle along the shoulder behind you
+    // (nose to tail in a row, each spaced by its own length: the bus and the trucks need more room)
+    let r = -6.5;
     VEHICLES.forEach((type, i) => {
-      const p = at(-3.5, (i - 1) * 6.5);
+      const d = DEFS[type], len = d.zFront - d.zRear;
+      r += len / 2;
+      const p = at(-3.5 - d.halfW, r);
+      r += len / 2 + 1.5;
       c.vehicles.spawn({ id: "dev:" + type, type, seed: 7 + i, pristine: true, x: p.x, z: p.z, yaw: s.yaw + Math.PI / 2 });
     });
     c.wallet.money = 5000;
@@ -78,7 +86,7 @@ export const devmap = {
     help = document.createElement("div");
     help.style.cssText = "position:fixed;left:12px;top:60px;z-index:40;padding:8px 11px;border-radius:5px;background:rgba(0,0,0,.55);"
       + "color:#eee;font:12px/1.55 system-ui,sans-serif;pointer-events:none;white-space:pre";
-    help.textContent = "DEV MAP · not saved\n7  reset targets\n8  refill ammo, health, needs, cash\n9  spawn next vehicle (pickup / Poopmobile / sedan)\n0  hide this";
+    help.textContent = "DEV MAP · not saved\n7  reset targets\n8  refill ammo, health, needs, cash\n9  spawn the next of all " + VEHICLES.length + " vehicles\n0  hide this";
     document.body.append(help);
     notify("Dev map: items laid out ahead, targets downrange, vehicles behind you", { key: "dev", ms: 6000 });
   },
@@ -106,9 +114,10 @@ export const devmap = {
 
   spawnVehicle() {
     const c = ctx, pl = c.player, type = VEHICLES[nextVehicle++ % VEHICLES.length];
-    const x = pl.pos.x + Math.sin(pl.yaw) * 6, z = pl.pos.z + Math.cos(pl.yaw) * 6;
+    const d = DEFS[type], away = 4 + (d.zFront - d.zRear) / 2;            // long vehicles further out
+    const x = pl.pos.x + Math.sin(pl.yaw) * away, z = pl.pos.z + Math.cos(pl.yaw) * away;
     c.vehicles.spawn({ type, seed: 20 + nextVehicle, pristine: true, x, z, yaw: pl.yaw + Math.PI / 2 });
-    notify(`Spawned ${type === "poopmobile" ? "The Poopmobile" : type}`, { key: "dev" });
+    notify(`Spawned the ${d.name}`, { key: "dev" });
   },
 
   teardown() {

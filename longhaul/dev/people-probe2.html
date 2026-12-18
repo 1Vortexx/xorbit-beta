@@ -1,0 +1,26 @@
+<!doctype html><html><head><meta charset="utf-8"><script type="importmap">{"imports":{"three":"../vendor/three/three.module.js","three/addons/":"../vendor/three/addons/"}}</script></head>
+<body><pre id="out">…</pre><script type="module">
+// Boundary loops of the head (holes: eyes, mouth, neck), welded by position
+import * as THREE from "three"; import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+const res = {};
+for (const g of ["male","female"]) {
+  const gl = await new GLTFLoader().loadAsync(`../assets/people/base/${g}.gltf`); gl.scene.updateMatrixWorld(true);
+  let body; gl.scene.traverse(o => { if (o.isSkinnedMesh && o.geometry.attributes.position.count > 5000) body = o; });
+  const P = body.geometry.attributes.position, I = body.geometry.index, v = new THREE.Vector3();
+  const W = []; const key = new Map(); const pos = [];
+  for (let i = 0; i < P.count; i++) { body.getVertexPosition(i, v); body.localToWorld(v); const k = v.toArray().map(x => Math.round(x * 1e4)).join(","); if (!key.has(k)) { key.set(k, pos.length); pos.push(v.clone()); } W[i] = key.get(k); }
+  const edges = new Map();
+  for (let t = 0; t < I.count; t += 3) for (let e = 0; e < 3; e++) { const a = W[I.getX(t + e)], b = W[I.getX(t + (e + 1) % 3)]; const k = a < b ? a + "_" + b : b + "_" + a; edges.set(k, (edges.get(k) || 0) + 1); }
+  const bnd = [...edges].filter(([k, n]) => n === 1).map(([k]) => k.split("_").map(Number));
+  // group into loops
+  const adj = new Map(); for (const [a, b] of bnd) { (adj.get(a) || adj.set(a, []).get(a)).push(b); (adj.get(b) || adj.set(b, []).get(b)).push(a); }
+  const seen = new Set(), loops = [];
+  for (const s of adj.keys()) { if (seen.has(s)) continue; const st = [s], L = []; seen.add(s); while (st.length) { const x = st.pop(); L.push(x); for (const y of adj.get(x)) if (!seen.has(y)) { seen.add(y); st.push(y); } }
+    const bb = new THREE.Box3(); L.forEach(i => bb.expandByPoint(pos[i])); loops.push({ n: L.length, min: bb.min.toArray().map(x => +x.toFixed(3)), max: bb.max.toArray().map(x => +x.toFixed(3)) }); }
+  res[g] = { welded: pos.length, loops: loops.filter(l => l.n > 3).sort((a,b)=>b.max[1]-a.max[1]).slice(0, 30) };
+  // mouth area points: verts with |x|<0.03 and y in mouth band, z>0.06
+  const my = g === "male" ? [1.60, 1.65] : [1.56, 1.61];
+  res[g].mouthPts = pos.filter(p => Math.abs(p.x) < 0.035 && p.y > my[0] && p.y < my[1] && p.z > 0.05).map(p => p.toArray().map(x => +x.toFixed(3))).sort((a,b)=>b[1]-a[1]);
+}
+document.querySelector("#out").textContent = JSON.stringify(res);
+</script></body></html>

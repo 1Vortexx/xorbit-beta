@@ -3,15 +3,17 @@
 // the model root sits at −comH under vehicle.mesh.
 import * as THREE from "three";
 import { M, paintMaterial, glossPaint, skinMaterials, lampMaterials, GAUGE, prepareMaterials, materialsReady, crackedGlass } from "./materials.js";
-import { Batch, box, rbox, cyl, sphere, torus, tube, extrudeX, capXY, roundedRect, seamStrip } from "./loft.js";
+import { Batch, box, rbox, cyl, sphere, torus, tube, extrudeX, capXY, roundedRect, seamStrip, sweepPlan } from "./loft.js";
 import { buildShell, stationOutline, ringOutline } from "./body.js";
+import { frontEnd, frontFenders, bumper, badge, rearWagon, rearModule, extras, CHROME, BLACK, DARK, STEEL, RUSTY } from "./kit.js";
 import { makePartMesh, drumMesh } from "./partmeshes.js";
-import { WHEEL_SLOTS } from "./defs.js";
+import { brazosTrim, brazosCab } from "./brazos.js";
+import { WHEEL_SLOTS, busRows } from "./defs.js";
 import { COMPONENT_ITEMS } from "./components.js";
 import { batteryCharge } from "./powertrain.js";
 import { sfx } from "../core/bus.js";
+import { addPiece, drip, puddle } from "./debris.js";
 
-const CHROME = 0xdadad6, BLACK = 0x111111, DARK = 0x1d1a18, STEEL = 0x8f8f8a, RUSTY = 0x4a3324;
 const lerp = (a, b, t) => a + (b - a) * t;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 
@@ -35,11 +37,16 @@ function halfDisc(R, faceX) {
 
 export function buildVisual(vehicle) {
   if (!materialsReady()) prepareMaterials();
-  const def = vehicle.def, b = def.body, sedan = b.style === "sedan", classic = !!b.classic;
+  const def = vehicle.def, b = def.body, style = b.style, classic = !!b.classic;
+  const brazos = def.type === "pickup";
+  const sedan = style === "sedan", wagon = style === "wagon", pickup = style === "pickup", cabStyle = style === "cab";
+  const car = def.cls === "car";
   const skin = def.skin ? skinMaterials(def) : null;
   const paint = skin ? skin.body : b.gloss ? glossPaint(vehicle.paint) : paintMaterial(vehicle.paint, vehicle.wearLook);
   // Skinned trucks have separate sheets for the red cab end and the white bed / grille surround
   const paintF = skin ? skin.front : paint, paintR = skin ? skin.rear : paint;
+  const paintDoor = b.doorPaint ? paintMaterial(b.doorPaint, Math.min(vehicle.wearLook, 0.3)) : paint;     // police two-tone
+  const roofPaint = b.roofColor ? paintMaterial(b.roofColor, vehicle.wearLook) : paint;                 // two-tone utilities
   const TRIM = skin ? 0xe4e0d4 : CHROME, trimMat = skin ? M.vc : M.vcMetal;    // painted grille instead of chrome
   const lamps = lampMaterials();
   const root = new THREE.Group();
@@ -52,18 +59,50 @@ export function buildVisual(vehicle) {
   const hw = b.hw, belt = b.beltY;
   const S = new Batch();                                  // static body
   const DB = { L: new Batch(), R: new Batch() };          // doors
-  const HB = new Batch(), RB = new Batch();               // hood, tailgate / trunk lid
+  const HB = new Batch(), RB = new Batch();               // hood, tailgate / trunk lid / liftgate
+  // Parts a crash can knock off (breakage.js): built as their own meshes so the rig can drop them. Lamps are caught by
+  // material (a headlamp or tail-lamp lens, then the reflector and bezel drawn round it); a bumper by building it with
+  // `into` set; mirrors are drawn straight into theirs.
+  const PB = { bumperF: new Batch(), bumperR: new Batch(), headL: new Batch(), headR: new Batch(),
+    tailL: new Batch(), tailR: new Batch(), mirrorL: new Batch(), mirrorR: new Batch() };
+  let into = null;
+  const lampUnits = [];
+  const bboxOf = (g) => { g.computeBoundingBox(); const bb = g.boundingBox;
+    return { cx: (bb.min.x + bb.max.x) / 2, cy: (bb.min.y + bb.max.y) / 2, cz: (bb.min.z + bb.max.z) / 2,
+      sx: bb.max.x - bb.min.x, sy: bb.max.y - bb.min.y }; };
+  S.route = (mat, g) => {
+    if (into) return into;
+    const lens = mat === lamps.head ? "head" : mat === lamps.tail ? "tail" : null;
+    if (lens) {
+      const q = bboxOf(g);
+      if (Math.abs(q.cx) < 0.12) return null;                         // a full-width tail bar across the middle stays
+      const batch = PB[lens + (q.cx > 0 ? "L" : "R")];
+      lampUnits.push({ batch, ...q });
+      return batch;
+    }
+    if (!lampUnits.length) return null;
+    const q = bboxOf(g);
+    for (const u of lampUnits) {
+      // The reflector behind and the bezel round a lens: centred on it, not much bigger
+      if (Math.abs(q.cx - u.cx) < u.sx * 0.65 && Math.abs(q.cy - u.cy) < u.sy * 0.65 && Math.abs(q.cz - u.cz) < 0.08
+        && q.sx < u.sx * 1.6 + 0.06 && q.sy < u.sy * 1.6 + 0.06) return u.batch;
+    }
+    return null;
+  };
   const INT = b.interior, DASH = b.dash, HEAD = b.headliner;
-  const BEDC = 0x4b463f;
+  const BEDC = 0x68625a;
+  const liftgate = wagon && b.rear === "liftgate";
 
   // ── Shell panels → batches ──
   const route = {
-    body: [S, paint], roof: [S, paint], cowl: [S, M.vcRough, 0x1b1a19], seam: [S, M.vc, 0x0a0a0a],
-    windshield: [S, M.glassFront], rearGlass: [S, M.glassFront], glassFixed: [S, M.glassSide],
-    headliner: [S, M.vcRough, HEAD], bedInner: [S, M.vcRough, BEDC],
+    body: [S, paint], roof: b.vinylRoof ? [S, M.vcRough, b.vinylRoof] : [S, roofPaint], cowl: [S, M.vcRough, 0x1b1a19], seam: [S, M.vc, 0x0a0a0a],
+    rdoor: [S, paintDoor], wood: [S, M.wood],
+    windshield: [S, M.glassFront], rearGlass: liftgate ? [RB, M.glassFront] : [S, M.glassFront], glassFixed: [S, M.glassSide],
+    headliner: [S, M.vcRough, HEAD], bedInner: [S, M.bed, BEDC],
     hood: [HB, paint], hoodInner: [HB, M.vcRough, 0x2a2623],
     trunk: [RB, paint], trunkInner: [RB, M.vcRough, 0x2a2623],
-    doorL: [DB.L, paint], doorR: [DB.R, paint], doorCardL: [DB.L, M.vc, INT], doorCardR: [DB.R, M.vc, INT],
+    doorL: [DB.L, paintDoor], doorR: [DB.R, paintDoor], doorCardL: [DB.L, M.vc, INT], doorCardR: [DB.R, M.vc, INT],
+    doorWoodL: [DB.L, M.wood], doorWoodR: [DB.R, M.wood],
     doorGlassL: [DB.L, M.glassSide], doorGlassR: [DB.R, M.glassSide],
   };
   for (const [name, p] of panels) {
@@ -73,29 +112,53 @@ export function buildVisual(vehicle) {
   }
 
   // ── Door seams and furniture (in door batches so they swing with the door) ──
-  const colOf = (i, j0, j1) => { const pts = []; for (let j = j0; j <= j1; j++) pts.push(P[i][j]); return pts; };
-  const rowOf = (j, i0, i1) => { const pts = []; for (let i = i0; i <= i1; i++) pts.push(P[i][j]); return pts; };
+  // Seams follow the smoothed surface (grid.R, grid.kr rows per control interval)
+  const PR = grid.R || P, KR = grid.kr || 1;
+  const colOf = (i, j0, j1) => { const pts = []; for (let j = j0 * KR; j <= j1 * KR; j++) pts.push(PR[i][j]); return pts; };
+  const rowOf = (j, i0, i1) => { const pts = []; for (let i = i0; i <= i1; i++) pts.push(PR[i][j * KR]); return pts; };
+  const sideX = (z, y) => {
+    const rows = grid.lower(z);
+    let i = 1;
+    while (i < rows.length - 1 && rows[i][1] < y) i++;
+    const [x0, y0] = rows[i - 1], [x1, y1] = rows[i];
+    return lerp(x0, x1, clamp((y - y0) / Math.max(0.001, y1 - y0), 0, 1));
+  };
   const seams = (batch, side, lines) => {
     for (const pts of lines) {
       const mp = pts.map((p) => [p[0] * side, p[1], p[2]]);
       batch.add(seamStrip(mp, mp.map(() => [side, 0.1, 0]), 0.009), M.vc, { c: 0x070707 });
     }
   };
+  // Rear side doors (sedans, crew cabs, wagons) and van sliding doors: seams only, they do not open
+  const rearBays = [];
+  if ((sedan && !b.twoDoor) || b.crew) rearBays.push({ f: at.Sd, r: at.Se2, sides: [1, -1] });
+  (b.bays || []).forEach((w, k) => {
+    if (w.kind === "door") rearBays.push({ f: at["F" + k], r: at["E" + k], sides: [1, -1] });
+    if (w.slider) rearBays.push({ f: at["F" + k], r: at["E" + k], sides: [-1], slider: true });
+  });
   for (const side of [1, -1]) {
     const D = side > 0 ? DB.L : DB.R;
     seams(D, side, [colOf(at.Sa, 1, 6), colOf(at.Sb2, 1, 7), rowOf(1, at.Sa, at.Sb2)]);
-    if (sedan && !b.twoDoor) seams(S, side, [colOf(at.Sd, 1, 7), colOf(at.Se2, 1, 7), rowOf(1, at.Sd, at.Se2)]);
-    const zh = b.zDoorRear + 0.15, hy = belt - 0.11, x = hw * side;
+    for (const rb of rearBays) if (rb.sides.includes(side)) {
+      seams(S, side, [colOf(rb.f, 1, 7), colOf(rb.r, 1, 7), rowOf(1, rb.f, rb.r)]);
+      const zh = P[rb.r][0][2] + 0.15, x = grid.hwAt(zh) * side;
+      if (rb.slider) S.add(box(0.02, 0.03, P[rb.f][0][2] - P[rb.r][0][2] + 0.5), M.vcMetal, { p: [x + side * 0.006, b.beltY - 0.02, (P[rb.f][0][2] + P[rb.r][0][2]) / 2 - 0.25], c: 0x7a7a76 });
+      S.add(rbox(0.022, 0.022, 0.12, 0.008, 1), M.vcMetal, { p: [x + side * 0.008, belt - 0.107, zh], c: CHROME });
+    }
+    const zh = b.zDoorRear + 0.15, hy = belt - 0.11, x = (brazos ? sideX(zh, hy) : hw) * side;
     D.add(rbox(0.012, 0.03, 0.13, 0.005, 1), M.vc, { p: [x - side * 0.004, hy, zh], c: 0x0b0b0b });
     D.add(rbox(0.022, 0.022, 0.12, 0.008, 1), M.vcMetal, { p: [x + side * 0.008, hy + 0.004, zh], c: CHROME });
     D.add(cyl(0.011, 0.011, 0.012, 8, "x"), M.vcMetal, { p: [x + side * 0.002, hy - 0.045, zh - 0.02], c: CHROME });
-    // Mirror on a tubular arm
-    const mz = b.zDoorFront - 0.14, my = belt + (sedan ? 0.1 : 0.2), mx = (hw + (sedan ? 0.12 : 0.2)) * side;
-    D.add(tube([[x - side * 0.03, belt + 0.01, mz + 0.05], [x + side * 0.08, belt + 0.03, mz + 0.03], [mx, my - 0.02, mz]], 0.008, 8, 5), M.vcMetal, { c: CHROME });
-    if (!sedan) D.add(tube([[x - side * 0.05, belt + 0.26, mz + 0.16], [x + side * 0.08, belt + 0.27, mz + 0.06], [mx, my + 0.06, mz]], 0.007, 8, 5), M.vcMetal, { c: CHROME });
-    const mw = sedan ? 0.17 : 0.15, mh = sedan ? 0.1 : 0.23, chromeMirror = !sedan || classic;
-    D.add(rbox(mw, mh, 0.04, 0.012), chromeMirror ? M.vcMetal : M.vc, { p: [mx, my, mz], c: chromeMirror ? CHROME : BLACK });
-    D.add(new THREE.PlaneGeometry(mw - 0.022, mh - 0.022), M.mirror, { p: [mx, my, mz - 0.0206], r: [0, Math.PI, 0] });
+    // Mirrors: small car mirror, chrome truck mirror on two arms, tall west-coast mirror on vans, trucks and buses
+    const mk = b.mirror || (car ? "car" : "truck"), west = mk === "west";
+    const mz = b.zDoorFront - 0.14, my = belt + (mk === "car" ? 0.1 : west ? 0.42 : 0.2), mx = (hw + (mk === "car" ? 0.12 : west ? 0.26 : 0.2)) * side;
+    const mountX = brazos ? (grid.hwAt(mz) - 0.074) * side : x;
+    const MB = side > 0 ? PB.mirrorL : PB.mirrorR;
+    MB.add(tube([[mountX - side * 0.027, belt + 0.01, mz + 0.05], [mountX + side * 0.08, belt + 0.03, mz + 0.03], [mx, my - (west ? 0.3 : 0.02), mz]], 0.008 + (west ? 0.004 : 0), 8, 5), M.vcMetal, { c: CHROME });
+    if (mk !== "car") MB.add(tube([[x - side * 0.05, belt + (west ? 0.6 : 0.26), mz + 0.16], [x + side * 0.08, belt + (west ? 0.62 : 0.27), mz + 0.06], [mx, my + (west ? 0.28 : 0.06), mz]], 0.007 + (west ? 0.004 : 0), 8, 5), M.vcMetal, { c: CHROME });
+    const mw = mk === "car" ? 0.17 : west ? 0.19 : 0.15, mh = mk === "car" ? 0.1 : west ? 0.42 : 0.23, chromeMirror = mk === "truck" || classic;
+    MB.add(rbox(mw, mh, 0.04, 0.012), chromeMirror ? M.vcMetal : M.vc, { p: [mx, my, mz], c: chromeMirror ? CHROME : BLACK });
+    MB.add(new THREE.PlaneGeometry(mw - 0.022, mh - 0.022), M.mirror, { p: [mx, my, mz - 0.0206], r: [0, Math.PI, 0] });
     // Inner door furniture
     const ix = x - side * 0.075, zm = (b.zDoorFront + b.zDoorRear) / 2;
     D.add(rbox(0.06, 0.05, 0.42, 0.02), M.vc, { p: [ix - side * 0.02, belt - 0.2, zm - 0.05], c: mixc(INT, 0x000000, 0.35) });
@@ -106,12 +169,32 @@ export function buildVisual(vehicle) {
     D.add(rbox(0.012, 0.3, 0.5, 0.004, 1), M.vc, { p: [ix + side * 0.004, belt - 0.42, zm], c: mixc(INT, 0xffffff, 0.08) });
     D.add(cyl(0.006, 0.006, 0.03, 6), M.vcMetal, { p: [x - side * 0.045, belt + 0.045, b.zDoorRear + 0.1], c: CHROME });
   }
+  // Woodgrain frame strips (top and bottom edge of the panels)
+  if (b.wood) {
+    const i0 = at.Sa, i1 = at.D1 ?? P.length - 2;
+    for (const side of [1, -1]) for (const j of [2, 5]) {
+      const pts = rowOf(j, i0, i1).filter((p) => p[2] > b.zTail + 0.06);
+      const fr = pts.filter((p) => p[2] <= b.zDoorFront && p[2] >= b.zDoorRear), rest = pts.filter((p) => p[2] < b.zDoorRear - 0.01);
+      if (fr.length > 1) seams(side > 0 ? DB.L : DB.R, side, [fr]);
+      if (rest.length > 1) for (const pp of [rest]) { const mp = pp.map((p) => [p[0] * side, p[1], p[2]]); S.add(seamStrip(mp, mp.map(() => [side, 0.1, 0]), 0.022, 0.003), M.vc, { c: 0xb59a6a }); }
+    }
+  }
 
   // ── Front end ──
   const zN = P[at.N0][0][2];
-  S.add(capXY(stationOutline(grid, at.N0), zN, 1), paintR);
+  {
+    // The nose panel, leaning with the nose rake
+    const cap = capXY(stationOutline(grid, at.N0), zN, 1), rake = b.noseRake || 0;
+    if (rake) {
+      const pa = cap.attributes.position, Hh = b.hoodYFront - b.bumperY;
+      for (let i = 0; i < pa.count; i++) pa.setZ(i, zN - rake * clamp((pa.getY(i) - b.bumperY) / Hh, 0, 1));
+      cap.computeVertexNormals();
+    }
+    S.add(cap, paintR);
+  }
   const nhw = P[at.N0][3][0];                             // half width of the (rounded) nose at the crease
-  const lampPos = [];
+  const lampPos = [], flashers = [];
+  const K = { def, b, grid, P, at, S, DB, HB, RB, paint, paintDoor, lamps, trimMat, TRIM, skin, hw, belt, zN, nhw, lampPos, flashers, rear: null };
   if (classic) {
     // 1950: a wide grille mouth with a chrome surround, one bar across it carrying the bullet nose and the round
     // parking lamps at its ends; round headlamps up in the fender fronts under chrome visors
@@ -133,37 +216,30 @@ export function buildVisual(vehicle) {
       S.add(torus(0.108, 0.014, 22, 8, "z"), M.vcMetal, { p: [lx, ly, zN + 0.075], c: CHROME });
       lampPos.push([lx, ly, zN + 0.12]);
     }
-  } else {
-    const gy = lerp(b.creaseY, b.hoodYFront, 0.42), gh = (b.hoodYFront - b.creaseY) * (sedan ? 0.95 : 1.0) + 0.12, gw = sedan ? hw * 2 - 0.16 : nhw * 2 - 0.1;
-    S.add(box(gw - 0.03, gh - 0.03, 0.02), M.vc, { p: [0, gy, zN + 0.006], c: 0x080808 });
-    const fr = (w, h, x, y) => S.add(rbox(w, h, 0.04, 0.008, 1), trimMat, { p: [x, y, zN + 0.025], c: TRIM });
-    fr(gw, 0.028, 0, gy + gh / 2); fr(gw, 0.028, 0, gy - gh / 2); fr(0.028, gh, gw / 2, gy); fr(0.028, gh, -gw / 2, gy);
-    const lampW = sedan ? 0.34 : 0.3, gx = gw / 2 - lampW;
-    fr(0.024, gh, gx, gy); fr(0.024, gh, -gx, gy);
-    const nb = sedan ? 7 : 4;
-    for (let i = 1; i <= nb; i++) S.add(box(gx * 2 - 0.03, sedan ? 0.01 : 0.014, 0.02), trimMat, { p: [0, gy - gh / 2 + (i / (nb + 1)) * gh, zN + 0.02], c: sedan ? 0x9c9c98 : TRIM });
-    for (let i = 1; i < 12; i++) S.add(box(0.007, gh - 0.04, 0.014), trimMat, { p: [-gx + (i / 12) * gx * 2, gy, zN + 0.016], c: skin ? TRIM : 0x8c8c88 });
-    S.add(rbox(0.16, 0.05, 0.02, 0.008, 1), M.vcMetal, { p: [0, gy, zN + 0.034], c: 0xb9b9b4 });
-    for (const s of [1, -1]) {
-      const lx = s * (gx + lampW / 2 - 0.005);
-      if (sedan) {
-        for (const dx of [-0.075, 0.075]) {        // quad rectangular sealed beams
-          S.add(rbox(0.135, 0.095, 0.03, 0.012), lamps.head, { p: [lx + dx, gy + 0.03, zN + 0.022] });
-          S.add(rbox(0.15, 0.11, 0.02, 0.012), M.vcMetal, { p: [lx + dx, gy + 0.03, zN + 0.012], c: 0x6f6f6c });
-        }
-        S.add(rbox(0.28, 0.045, 0.03, 0.01), lamps.amber, { p: [lx, gy - gh / 2 + 0.05, zN + 0.02] });
-        lampPos.push([lx, gy + 0.03, zN + 0.06]);
-      } else {
-        const ly = gy + 0.035;
-        S.add(cyl(0.1, 0.1, 0.03, 20, "z"), lamps.head, { p: [lx, ly, zN + 0.026] });
-        S.add(torus(0.103, 0.012, 20, 6, "z"), M.vcMetal, { p: [lx, ly, zN + 0.036], c: CHROME });
-        S.add(rbox(0.2, 0.05, 0.03, 0.01), lamps.amber, { p: [lx, gy - gh / 2 + 0.055, zN + 0.02] });
-        lampPos.push([lx, ly, zN + 0.07]);
-      }
-    }
-  }
+  } else frontEnd(K);
+  if (b.front?.fenders) frontFenders(K);
   // Bumpers
-  const bumper = (z, dir, w) => {
+  // Brazos: a pressed steel blade with rolled top and bottom edges that wraps round the corners towards the wheels
+  const bladeProfile = [[-0.05, -0.098], [0.0, -0.104], [0.024, -0.093], [0.037, -0.062], [0.042, 0], [0.037, 0.062], [0.024, 0.093], [0.0, 0.104], [-0.05, 0.098]];
+  const blade = (zFace, dir, w, mat, c) => {
+    const rc = 0.13, cx = w / 2 - rc, cz = zFace - dir * rc, path = [], N = 7;
+    for (const s of [1, -1]) {
+      const arc = [];
+      for (let k = 0; k <= N; k++) {
+        const t = (k / N) * 1.45, nx = s * Math.sin(t), nz = dir * Math.cos(t);
+        arc.push([s * cx + rc * nx, cz + rc * nz, nx, nz]);
+      }
+      if (s > 0) path.push(...arc.reverse()); else path.push(...arc);
+    }
+    S.add(sweepPlan(bladeProfile, path), mat, { p: [0, b.bumperY, 0], c });
+    for (const s of [1, -1]) S.add(box(0.06, 0.08, 0.3), M.vcRough, { p: [s * 0.46, b.bumperY - 0.01, zFace - dir * 0.2], c: DARK });   // frame horns
+  };
+  const bumperAt = (z, dir, w) => {
+    into = dir > 0 ? PB.bumperF : PB.bumperR;
+    try { bumperBody(z, dir, w); } finally { into = null; }
+  };
+  const bumperBody = (z, dir, w) => {
+    if (brazos) return blade(z + dir * 0.05, dir, w, M.vcMetal, CHROME);
     if (classic) {
       // Heavy rolled chrome blade wrapping round the corners, with two tall guards
       const cp = [[0, -0.075], [0.06 * dir, -0.072], [0.105 * dir, -0.035], [0.115 * dir, 0.01], [0.1 * dir, 0.05], [0.05 * dir, 0.072], [0, 0.068]];
@@ -175,19 +251,13 @@ export function buildVisual(vehicle) {
       }
       return;
     }
-    const prof = [[0, -0.085], [0.05 * dir, -0.095], [0.085 * dir, -0.055], [0.09 * dir, 0], [0.085 * dir, 0.055], [0.05 * dir, 0.095], [0, 0.085]];
-    const bm = skin ? skin.bumper : M.vcMetal, bc = skin ? 0xffffff : CHROME;
-    S.add(extrudeX(dir > 0 ? prof : prof.slice().reverse(), w, 0.012), bm, { p: [0, b.bumperY, z], c: bc });
-    for (const s of [1, -1]) {
-      S.add(rbox(0.05, 0.19, 0.16, 0.02), bm, { p: [s * (w / 2 - 0.005), b.bumperY, z - dir * 0.03], c: bc });
-      S.add(box(0.05, 0.07, 0.3), M.vcRough, { p: [s * 0.46, b.bumperY - 0.02, z - dir * 0.14], c: DARK });
-      if (sedan) S.add(rbox(0.07, 0.13, 0.05, 0.015), M.vc, { p: [s * 0.3, b.bumperY, z + dir * 0.085], c: BLACK });
-    }
-    if (sedan) S.add(box(w - 0.06, 0.035, 0.012), M.vc, { p: [0, b.bumperY, z + dir * 0.092], c: BLACK });
+    bumper(K, z, dir, w);
   };
-  bumper(zN + 0.035, 1, classic ? nhw * 2 + 0.2 : sedan ? hw * 2 + 0.06 : nhw * 2 + 0.1);
-  S.add(decal(0.3, 0.15, 0, 0, 192, 96), M.decal, { p: [0, b.bumperY - (sedan ? 0 : 0.005), zN + 0.132] });
-  if (!classic) S.add(box(hw * 2 - 0.4, 0.14, 0.02), M.vcRough, { p: [0, b.bumperY - 0.2, zN - 0.08], c: DARK });       // valance
+  const heavy = !!b.front?.fenders;
+  const frontW = classic ? nhw * 2 + 0.2 : heavy ? def.track + def.wheelW + 0.1 : car ? Math.max(hw * 2 + 0.06, nhw * 2 + 0.1) : nhw * 2 + 0.1;
+  bumperAt(zN + 0.035, 1, frontW);
+  PB.bumperF.add(decal(0.3, 0.15, 0, 0, 192, 96), M.decal, { p: [0, b.bumperY - (car ? 0 : 0.005), zN + (heavy ? 0.112 : 0.132)] });   // the plate goes with it
+  if (!classic && !heavy) S.add(box(hw * 2 - 0.4, 0.14, 0.02), M.vcRough, { p: [0, b.bumperY - 0.2, zN - 0.08], c: DARK });       // valance
 
   // Chrome side spear (front fender, then on the door so it swings with it) and sill trim under the side glass
   if (classic) {
@@ -204,40 +274,83 @@ export function buildVisual(vehicle) {
       strip(D, b.zDoorFront - 0.03, b.zDoorRear + 0.03, belt + 0.012, -0.045, 0.008, side);
       strip(S, b.zDoorRear - 0.05, b.zDoor2Rear + 0.05, belt + 0.012, -0.045, 0.008, side);
     }
+  } else if (car && !b.police && !b.taxi) {
+    // Thin bright belt moulding along the window line and a body-side rub strip
+    for (const side of [1, -1]) {
+      const D = side > 0 ? DB.L : DB.R;
+      const pts = (z0, z1) => { const o = []; for (let k = 0; k <= 6; k++) { const z = lerp(z0, z1, k / 6); o.push([side * (grid.hwAt(z) - 0.048), belt + 0.035, z]); } return o; };
+      D.add(tube(pts(b.zDoorFront - 0.02, b.zDoorRear + 0.03), 0.005, 8, 4), M.vcMetal, { c: CHROME });
+      if (!b.wood) {
+        const ys = lerp(b.creaseY, belt, 0.25);
+        const rub = (batch, z0, z1) => { const o = []; for (let k = 0; k <= 6; k++) { const z = lerp(z0, z1, k / 6); o.push([side * (grid.hwAt(z) + 0.004), ys, z]); } batch.add(tube(o, 0.012, 10, 5), M.vc, { c: 0x141414 }); };
+        rub(S, b.zNose - 0.55, b.zDoorFront - 0.02); rub(D, b.zDoorFront - 0.03, b.zDoorRear + 0.03); rub(S, b.zDoorRear - 0.02, b.zTail + 0.3);
+      }
+    }
+  }
+  if (b.make && !classic && !skin) {
+    // Make and model script on the front fenders
+    for (const s of [1, -1]) badge(K, S, b.make, s * (grid.hwAt(b.zNose - 0.55) + 0.004), lerp(b.creaseY, belt, 0.55), b.zNose - 0.55, 0.3, car ? "#d8d8d4" : "#e4e2da", s > 0 ? Math.PI / 2 : -Math.PI / 2);
   }
 
   // ── Rear end ──
   const zT = b.zTail, rearB = RB;
-  bumper(zT - 0.045, -1, classic ? grid.hwAt(zT) * 2 + 0.2 : hw * 2 + 0.04);
-  S.add(decal(0.3, 0.15, 0, 0, 192, 96), M.decal, { p: [0, b.bumperY, zT - 0.142], r: [0, Math.PI, 0] });
-  let rearOrigin, cargoBox;
-  if (!sedan) {
+  let rearOrigin = null, cargoBox = null, rearInfo = { kind: def.rearDoor ? "lid" : "none" };
+  const cargoFromDef = () => [b.cargo.x1 - b.cargo.x0, b.cargo.y1 - b.cargo.y0, b.cargo.z1 - b.cargo.z0, (b.cargo.x0 + b.cargo.x1) / 2, (b.cargo.y0 + b.cargo.y1) / 2, (b.cargo.z0 + b.cargo.z1) / 2];
+  if (!cabStyle && !(wagon && b.rear !== "liftgate")) {
+    if (brazos) {
+      const width = grid.hwAt(zT) * 2 + 0.075, y = b.bumperY;
+      blade(zT - 0.095, -1, width, M.vcMetal, 0xb4b4aa);
+      S.add(rbox(0.39, 0.153, 0.027, 0.011, 2), M.vc, { p: [0, y - 0.005, zT - 0.125], c: 0x20211c });
+    } else bumperAt(zT - 0.045, -1, classic ? grid.hwAt(zT) * 2 + 0.2 : hw * 2 + 0.04);
+    S.add(decal(0.3, 0.15, 0, 0, 192, 96), M.decal, { p: [0, b.bumperY, zT - (brazos ? 0.141 : 0.142)], r: [0, Math.PI, 0] });
+  }
+  if (pickup) {
     const iB0 = at.B0, iB2 = at.B2, wallX = P[iB2][8][0], top = belt + 0.015, fl = b.bedFloorY;
     for (const s of [1, -1]) {
       S.add(capXY(ringOutline(grid, iB2, 0, 8, s), zT, -1), paintR);
       S.add(capXY(ringOutline(grid, iB0, 0, 8, s), b.zBedFront, 1), paintR);
-      S.add(rbox(0.085, 0.27, 0.03, 0.01), lamps.tail, { p: [s * (wallX + 0.062), belt - 0.2, zT - 0.008] });
-      S.add(rbox(0.085, 0.07, 0.03, 0.01), M.vc, { p: [s * (wallX + 0.062), belt - 0.39, zT - 0.008], c: 0xd9d6cc });
-      S.add(box(0.3, 0.3, 0.012), M.vc, { p: [s * (hw - 0.2), 0.47, def.axleR - b.archR - 0.1], c: BLACK });      // mud flap
+      const lampX = s * (wallX + 0.062);
+      if (brazos) S.add(rbox(0.115, 0.39, 0.047, 0.023, 2), M.vc, { p: [lampX, belt - 0.252, zT - 0.004], c: 0x2a2924 });
+      S.add(rbox(0.085, 0.27, 0.03, brazos ? 0.019 : 0.01), lamps.tail, { p: [lampX, belt - 0.2, zT - (brazos ? 0.026 : 0.008)] });
+      S.add(rbox(0.085, 0.07, 0.03, 0.01), M.vc, { p: [lampX, belt - 0.39, zT - (brazos ? 0.026 : 0.008)], c: 0xd9d6cc });
+      S.add(box(0.3, 0.3, 0.012), M.vc, { p: [s * (hw - 0.2), b.rockerY + 0.05, def.axleR - b.archR - 0.1], c: BLACK });      // mud flap
     }
     // Bed front wall (faces the bed) and its back
     const wall = stationOutline(grid, iB0, 8, 15);
-    S.add(capXY(wall, b.zBedFront + 0.002, -1), M.vcRough, { c: BEDC });
-    // Cab back panel with the rear window opening
-    const wy = lerp(belt, b.roofY, 0.47);
-    S.add(capXY(stationOutline(grid, at.Sc), b.zCabBack, -1, [roundedRect(0, wy, 1.22, 0.36, 0.07)]), paintF);
-    S.add(new THREE.PlaneGeometry(1.26, 0.4), M.glassSide, { p: [0, wy, b.zCabBack + 0.004] });
-    S.add(seamStrip(roundedRect(0, wy, 1.24, 0.38, 0.075).concat([roundedRect(0, wy, 1.24, 0.38, 0.075)[0]]).map(([x, y]) => [x, y, b.zCabBack]), Array(22).fill([0, 0, -1]), 0.03), M.vc, { c: 0x0b0b0b });
+    S.add(capXY(wall, b.zBedFront + 0.002, -1), M.bed, { c: BEDC });
     // Bed floor ribs
-    for (let i = -3; i <= 3; i++) S.add(box(0.05, 0.008, zT - b.zBedFront + 0.1), M.vcRough, { p: [i * 0.2, fl + 0.004, (zT + b.zBedFront) / 2], c: mixc(BEDC, 0x000000, 0.2) });
+    for (let i = -3; i <= 3; i++) S.add(box(0.05, 0.008, zT - b.zBedFront + 0.1), M.bed, { p: [i * 0.2, fl + 0.004, (zT + b.zBedFront) / 2], c: mixc(BEDC, 0x000000, 0.2) });
     // Tailgate (hinged at the bed floor)
     const tw = wallX * 2 - 0.012, th = top - fl;
     rearOrigin = [0, fl, zT + 0.03];
-    rearB.add(rbox(tw, th, 0.055, 0.014), skin ? M.vcRough : paint, { p: [0, fl + th / 2, zT + 0.03], c: 0x4a3027 });
-    rearB.add(rbox(tw - 0.16, th - 0.14, 0.02, 0.008, 1), M.vcRough, { p: [0, fl + th / 2, zT + 0.058], c: BEDC });
-    rearB.add(rbox(0.16, 0.035, 0.03, 0.01), M.vcMetal, { p: [0, top - 0.09, zT - 0.006], c: CHROME });
+    const gate = rbox(tw, th, brazos ? 0.039 : 0.055, 0.014);
+    if (!skin) {
+      // Sample the lower body-paint bands so road dust and rust accumulate along the bottom of the tailgate.
+      const p = gate.attributes.position, uv = gate.attributes.uv;
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, 0.12 + (p.getX(i) / tw + .5) * .76, 0.065 + (p.getY(i) / th + .5) * .27);
+    }
+    rearB.add(gate, skin ? M.vcRough : paint, { p: [0, fl + th / 2, zT + 0.03], c: 0x4a3027 });
+    if (brazos) {
+      // Formed outer skin with a shallow recessed centre and rounded edges. The inner sheet stays on the hinge.
+      const outer = new THREE.PlaneGeometry(tw - 0.017, th - 0.017, 28, 18);
+      const pos = outer.attributes.position, uv = outer.attributes.uv;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i), y = pos.getY(i);
+        const u = Math.abs(x * 2 / (tw - 0.017)), v = Math.abs(y * 2 / (th - 0.017));
+        const edge = 1 - Math.max(u ** 7, v ** 7);
+        const well = Math.exp(-((v * 1.63) ** 6 + (u * 1.08) ** 8));
+        pos.setZ(i, 0.016 + edge * (0.039 - 0.020 * well));
+        uv.setXY(i, 0.12 + (0.5 + x / tw) * .76, 0.065 + (0.5 + y / th) * .27);
+      }
+      outer.computeVertexNormals();
+      rearB.add(outer, paint, { p: [0, fl + th / 2, zT + 0.03], r: [0, Math.PI, 0] });
+      rearB.add(rbox(0.204, 0.063, 0.024, 0.013, 2), M.vc, { p: [0, top - 0.094, zT - 0.027], c: 0x272421 });
+    }
+    rearB.add(rbox(tw - 0.16, th - 0.14, 0.02, 0.008, 1), M.bed, { p: [0, fl + th / 2, zT + 0.058], c: BEDC });
+    rearB.add(rbox(0.16, 0.035, 0.03, 0.01), M.vcMetal, { p: [0, top - 0.09, zT - (brazos ? 0.04 : 0.006)], c: CHROME });
     if (skin) rearB.add(new THREE.PlaneGeometry(tw - 0.01, th - 0.01), skin.tailgate, { p: [0, fl + th / 2, zT + 0.0015], r: [0, Math.PI, 0] });
-    else rearB.add(decal(1.3, 0.165, 0, 112, 512, 64), M.decal, { p: [0, fl + th * 0.42, zT + 0.0015], r: [0, Math.PI, 0] });
+    else if (b.make === "Brazos") rearB.add(decal(1.3, 0.165, 0, 112, 512, 64), M.decal, { p: [0, fl + th * 0.42, zT + (brazos ? -0.021 : 0.0015)], r: [0, Math.PI, 0] });
+    else badge(K, rearB, b.make, 0, fl + th * 0.5, zT + 0.0015, 0.9, "#e6e2d8", Math.PI);
     if (skin) {
       // Bed-side trim: two chrome spears around a black stripe, nose of the bed to the tail lamps
       const z0 = b.zBedFront - 0.04, z1 = zT + 0.25, ty = b.creaseY - 0.005;    // between the arch and the fuel filler
@@ -249,7 +362,36 @@ export function buildVisual(vehicle) {
     // anything secured inside it still wins the raycast, see targets.js)
     const cx = hw - 0.05, cz0 = zT + 0.04, cz1 = b.zBedFront - 0.01, cy1 = top + 0.3;
     cargoBox = [cx * 2, cy1 - fl, cz1 - cz0, 0, (cy1 + fl) / 2, (cz0 + cz1) / 2];
-  } else {
+  }
+  if (pickup || cabStyle) {
+    // Cab back panel with the rear window opening
+    const wy = lerp(belt, b.roofY, 0.47), ww = Math.min(brazos ? 1.14 : 1.22, b.roofHw * 2 - 0.36), wh = Math.min(0.36, (b.roofY - belt) * 0.5);
+    const radius = brazos ? 0.087 : 0.07;
+    const cabBack = capXY(stationOutline(grid, at.Sc), b.zCabBack, -1, [roundedRect(0, wy, ww, wh, radius)]);
+    const window = new THREE.PlaneGeometry(ww + 0.04, wh + 0.04).translate(0, wy, 0);
+    for (const [geometry, inset] of [[cabBack, 0], [window, 0.004]]) {
+      const positions = geometry.attributes.position;
+      for (let i = 0; i < positions.count; i++) positions.setZ(i, grid.cabBackZ(positions.getY(i)) + inset);
+      if (brazos) geometry.computeVertexNormals();
+    }
+    S.add(cabBack, paintF);
+    S.add(window, M.glassSide);
+    const gasket = roundedRect(0, wy, ww + 0.02, wh + 0.02, radius + 0.005);
+    const gasketPath = [...gasket, gasket[0]].map(([x, y]) => [x, y, grid.cabBackZ(y)]);
+    S.add(seamStrip(gasketPath, gasketPath.map(() => [0, brazos ? 0.24 : 0, -1]), 0.03), M.vc, { c: 0x0b0b0b });
+  }
+  if (cabStyle) {
+    rearModule(K);
+    cargoBox = cargoFromDef();
+    if (K.rear.kind === "rollup") rearInfo = K.rear;
+  } else if (wagon) {
+    rearWagon(K);
+    if (b.rear !== "liftgate") bumperAt(zT - 0.045, -1, hw * 2 + 0.04);
+    if (b.rear !== "liftgate") S.add(decal(0.3, 0.15, 0, 0, 192, 96), M.decal, { p: [0, b.bumperY, zT - 0.142], r: [0, Math.PI, 0] });
+    cargoBox = cargoFromDef();
+    if (K.rear.kind === "liftgate") rearOrigin = K.rear.origin;
+    else rearInfo = K.rear;
+  } else if (sedan) {
     const zR = P[at.D2][0][2], tailY = b.deckY - (b.deckDrop || 0);
     S.add(capXY(stationOutline(grid, at.D2), zR, -1), paint);
     if (classic) {
@@ -260,12 +402,31 @@ export function buildVisual(vehicle) {
         S.add(sphere(0.072, 18, 10), lamps.tail, { p: [s * tx, ty, zR - 0.025], s: [1, 1, 0.4] });
         S.add(torus(0.078, 0.011, 20, 6, "z"), M.vcMetal, { p: [s * tx, ty, zR - 0.03], c: CHROME });
       }
-    } else for (const s of [1, -1]) {
-      S.add(rbox(0.36, 0.12, 0.03, 0.012), lamps.tail, { p: [s * (hw - 0.26), b.deckY - 0.14, zR - 0.01] });
-      S.add(rbox(0.1, 0.12, 0.03, 0.012), M.vc, { p: [s * (hw - 0.5), b.deckY - 0.14, zR - 0.01], c: 0xd9d6cc });
-      S.add(rbox(0.5, 0.14, 0.012, 0.006, 1), M.vcMetal, { p: [s * (hw - 0.3), b.deckY - 0.14, zR - 0.002], c: 0x8a8a86 });
+    } else {
+      // Tail lamps: wide red bars with a white reverse lamp, or (big cars) full-width lamps across the panel
+      // Brand tail lamps: Corvina wide red blocks with amber and reverse segments; Sable one full-width red bar in a
+      // chrome frame with the plate recess between; Ardent tall full-width lamps divided by vertical chrome ribs
+      const ty = b.deckY - 0.14;
+      if (b.tail === "full") {
+        S.add(rbox(hw * 2 - 0.16, 0.13, 0.03, 0.01), lamps.tail, { p: [0, ty, zR - 0.01] });
+        S.add(rbox(hw * 2 - 0.1, 0.17, 0.012, 0.006, 1), M.vcMetal, { p: [0, ty, zR - 0.002], c: CHROME });
+        for (const s of [1, -1]) S.add(rbox(0.12, 0.11, 0.03, 0.01), M.vc, { p: [s * 0.32, ty, zR - 0.016], c: 0xd9d6cc });
+      } else if (b.tail === "ribbed") {
+        S.add(rbox(hw * 2 - 0.2, 0.17, 0.03, 0.012), lamps.tail, { p: [0, ty + 0.01, zR - 0.01] });
+        for (let i = 0; i <= 14; i++) S.add(box(0.012, 0.17, 0.02), M.vcMetal, { p: [-(hw - 0.12) + (i / 14) * (hw - 0.12) * 2, ty + 0.01, zR - 0.026], c: CHROME });
+        S.add(rbox(hw * 2 - 0.14, 0.21, 0.012, 0.006, 1), M.vcMetal, { p: [0, ty + 0.01, zR - 0.002], c: CHROME });
+      } else {
+        const lw = 0.36, lx = hw - 0.26;
+        for (const s of [1, -1]) {
+          S.add(rbox(lw - 0.1, 0.12, 0.03, 0.012), lamps.tail, { p: [s * (lx + 0.05), ty, zR - 0.01] });
+          S.add(rbox(0.09, 0.12, 0.03, 0.012), lamps.amber, { p: [s * (lx - lw / 2 + 0.05), ty, zR - 0.01] });
+          S.add(rbox(0.1, 0.12, 0.03, 0.012), M.vc, { p: [s * (hw - 0.5), ty, zR - 0.012], c: 0xd9d6cc });
+          S.add(rbox(lw + 0.14, 0.14, 0.012, 0.006, 1), M.vcMetal, { p: [s * lx, ty, zR - 0.002], c: 0x8a8a86 });
+        }
+      }
     }
-    if (!classic) S.add(decal(0.34, 0.085, 200, 0, 192, 48), M.decal, { p: [-0.4, b.deckY - 0.03, zR - 0.004], r: [0, Math.PI, 0] });
+    if (!classic && b.make === "Corvina") S.add(decal(0.34, 0.085, 200, 0, 192, 48), M.decal, { p: [-0.4, b.deckY - 0.03, zR - 0.004], r: [0, Math.PI, 0] });
+    else if (!classic) badge(K, S, b.make, -0.4, b.deckY - 0.03, zR - 0.004, 0.34, "#d8d8d4", Math.PI);
     // Trunk tub: floor, walls and the bulkhead behind the rear seat
     const tf = b.cargo.y0 - 0.02, tz0 = zR + 0.03, tz1 = b.zDeckFront + 0.1, tx = hw - 0.14;
     S.add(box(tx * 2, 0.02, tz1 - tz0), M.vcRough, { p: [0, tf, (tz0 + tz1) / 2], c: 0x2c2a27 });
@@ -275,6 +436,28 @@ export function buildVisual(vehicle) {
     rearB.add(rbox(0.1, 0.02, 0.02, 0.006, 1), M.vcMetal, { p: [0, tailY - 0.005, zR + 0.0], c: CHROME });
     cargoBox = [b.cargo.x1 - b.cargo.x0, b.deckY - tf - 0.06, b.cargo.z1 - b.cargo.z0, (b.cargo.x0 + b.cargo.x1) / 2, (b.deckY + tf) / 2 - 0.02, (b.cargo.z0 + b.cargo.z1) / 2];
   }
+  extras(K);
+  if (brazos && !skin) brazosTrim(K, sideX);
+  if (brazos) brazosCab(K);
+  for (const lc of K.lampCovers || []) root.add(lc.group);
+
+  // Rolled lips round the wheel openings (the edge of the sheet metal, catching the light)
+  for (const [az, front] of [[def.axleF, true], [def.axleR + def.tandem / 2, false], ...(def.tandem ? [[def.axleR - def.tandem / 2, false]] : [])]) {
+    if (front && b.front?.fenders) continue;                  // separate truck fenders carry their own edge
+    if (!front && cabStyle) continue;                         // the rear module sits over open wheels
+    if (brazos) continue;                                     // its rolled hem is part of the shell
+    if (az - b.archR < b.zTail || az + b.archR > b.zNose) continue;
+    const yc = def.wheelR + 0.02, top = b.creaseY - 0.035;
+    for (const side of [1, -1]) {
+      const pts = [];
+      for (let k = 0; k <= 24; k++) {
+        const a = Math.PI * (k / 24), z = az + Math.cos(a) * b.archR, y = yc + Math.sin(a) * b.archR;
+        if (y > top || y < b.rockerY - 0.03) continue;
+        pts.push([side * (grid.hwAt(z) - 0.004), y, z]);
+      }
+      if (pts.length > 2) S.add(tube(pts, 0.011, pts.length * 2, 6), paint, { c: undefined });
+    }
+  }
 
   // ── Underside, wheel wells, running gear ──
   const fy = b.floorY, len = def.zFront - def.zRear;
@@ -282,9 +465,9 @@ export function buildVisual(vehicle) {
   S.add(box(hw * 2 - 0.16, b.hoodYRear - fy + 0.08, 0.03), M.vcRough, { p: [0, (b.hoodYRear + fy) / 2 - 0.04, b.zCowl - 0.015], c: 0x2a2725 });   // firewall
   const railY = b.rockerY + 0.01;
   for (const s of [1, -1]) {
-    S.add(box(0.07, 0.11, len - 0.5), M.vcRough, { p: [s * (sedan ? 0.5 : 0.44), railY, 0], c: 0x171412 });
-    for (const [az, front] of [[def.axleF, true], [def.axleR, false]]) {
-      const lw = sedan ? 0.3 : 0.36, R = b.archR - 0.012;
+    S.add(box(0.07, 0.11, len - 0.5), M.vcRough, { p: [s * (car ? 0.5 : 0.44), railY, (def.zFront + def.zRear) / 2], c: 0x171412 });
+    for (const [az, front] of cabStyle ? [[def.axleF, true]] : [[def.axleF, true], [def.axleR + def.tandem / 2, false], ...(def.tandem ? [[def.axleR - def.tandem / 2, false]] : [])]) {
+      const lw = car ? 0.3 : def.dual && !front ? 0.62 : 0.36, R = b.archR - 0.012;
       S.add(halfTube(R, lw), M.vcRough, { p: [s * (hw - 0.03 - lw / 2), def.wheelR + 0.02, az], c: 0x151312 });
       S.add(halfDisc(R, -s), M.vcRough, { p: [s * (hw - 0.03 - lw), def.wheelR + 0.02, az], c: 0x151312 });
       if (front) {
@@ -295,19 +478,20 @@ export function buildVisual(vehicle) {
       }
     }
   }
-  for (const z of [def.axleF, 0.3, def.axleR + 0.7, def.zRear + 0.35]) S.add(box(sedan ? 1.0 : 0.9, 0.09, 0.1), M.vcRough, { p: [0, railY - 0.01, z], c: 0x171412 });
+  for (const z of [def.axleF, 0.3, def.axleR + 0.7, def.zRear + 0.35]) S.add(box(car ? 1.0 : 0.9, 0.09, 0.1), M.vcRough, { p: [0, railY - 0.01, z], c: 0x171412 });
   const tY = b.engineY - 0.2;
   S.add(cyl(0.13, 0.085, b.engineZ - 0.45 - 0.2, 12, "z"), M.vcRough, { p: [0, tY, (b.engineZ - 0.45 + 0.2) / 2], c: 0x5d5e5c });                    // transmission
   S.add(cyl(0.035, 0.035, 0.2 - (def.axleR + 0.16), 8, "z"), M.vcRough, { p: [0, lerp(tY, def.wheelR, 0.6), (0.2 + def.axleR + 0.16) / 2], r: [(tY - def.wheelR) * 0.25, 0, 0], c: 0x2a2623 });
-  const ex = -(sedan ? 0.3 : 0.3), ey = railY - 0.04;
+  const ex = -0.3, ey = railY - 0.04;
   S.add(tube([[ex, b.engineY - 0.3, b.engineZ - 0.5], [ex - 0.02, ey, 0.5], [ex - 0.02, ey, -0.25]], 0.028, 14, 6), M.vcRough, { c: RUSTY });
   S.add(cyl(0.085, 0.085, 0.5, 10, "z"), M.vcRough, { p: [ex - 0.02, ey, -0.5], s: [1.3, 0.8, 1], c: RUSTY });
   S.add(tube([[ex - 0.02, ey, -0.75], [ex - 0.08, ey + 0.05, def.axleR + 0.45], [ex - 0.1, def.wheelR + 0.17, def.axleR], [ex - 0.16, ey + 0.02, def.axleR - 0.5], [ex - 0.2, ey, def.zRear + 0.1]], 0.026, 20, 6), M.vcRough, { c: RUSTY });
-  S.add(rbox(sedan ? 0.8 : 0.9, 0.2, sedan ? 0.42 : 0.5, 0.04), M.vcRough, { p: [0.05, railY + (sedan ? 0.08 : 0.08), def.axleR - (sedan ? 0.62 : 0.58)], c: 0x211e1c });   // fuel tank
+  if (!b.stacks) S.add(rbox(car ? 0.8 : 0.9, 0.2, car ? 0.42 : 0.5, 0.04), M.vcRough, { p: [0.05, railY + 0.08, def.axleR - (car ? 0.62 : 0.58) - def.tandem / 2], c: 0x211e1c });   // fuel tank
   // Engine bay furniture: radiator support, battery tray, engine mounts, brake booster, washer bottle
   const rz = b.radiatorZ, ry = b.radiatorY;
-  S.add(box(hw * 2 - 0.3, 0.035, 0.05), M.vcRough, { p: [0, ry + 0.27, rz + 0.05], c: 0x1f1c1a });
-  S.add(box(hw * 2 - 0.3, 0.05, 0.08), M.vcRough, { p: [0, ry - 0.27, rz], c: 0x1f1c1a });
+  const bayHw = b.hoodHw ?? hw;
+  S.add(box(bayHw * 2 - 0.3, 0.035, 0.05), M.vcRough, { p: [0, ry + 0.27, rz + 0.05], c: 0x1f1c1a });
+  S.add(box(bayHw * 2 - 0.3, 0.05, 0.08), M.vcRough, { p: [0, ry - 0.27, rz], c: 0x1f1c1a });
   for (const s of [1, -1]) S.add(box(0.04, 0.56, 0.05), M.vcRough, { p: [s * 0.37, ry, rz + 0.05], c: 0x1f1c1a });
   const bp = b.batteryPos;
   S.add(box(0.24, 0.015, 0.32), M.vcRough, { p: [bp[0], bp[1] - 0.118, bp[2]], c: 0x1a1816 });
@@ -315,8 +499,8 @@ export function buildVisual(vehicle) {
   for (const s of [1, -1]) S.add(box(0.14, 0.05, 0.1), M.vcRough, { p: [s * 0.27, b.engineY - 0.2, b.engineZ + 0.1], c: 0x1a1715 });
   S.add(cyl(0.11, 0.11, 0.1, 14, "z"), M.vcRough, { p: [b.seatX, b.hoodYRear - 0.16, b.zCowl + 0.07], c: 0x18181a });
   S.add(rbox(0.07, 0.06, 0.14, 0.012), M.vcMetal, { p: [b.seatX, b.hoodYRear - 0.14, b.zCowl + 0.19], c: STEEL });
-  S.add(rbox(0.16, 0.16, 0.1, 0.02), M.vc, { p: [-(hw - 0.3), b.hoodYRear - 0.17, b.zCowl + 0.08], c: 0xc9c6b5 });
-  S.add(cyl(0.02, 0.02, 0.012, 8), M.vc, { p: [-(hw - 0.3), b.hoodYRear - 0.085, b.zCowl + 0.08], c: 0x2a4a7a });
+  S.add(rbox(0.16, 0.16, 0.1, 0.02), M.vc, { p: [-(bayHw - 0.3), b.hoodYRear - 0.17, b.zCowl + 0.08], c: 0xc9c6b5 });
+  S.add(cyl(0.02, 0.02, 0.012, 8), M.vc, { p: [-(bayHw - 0.3), b.hoodYRear - 0.085, b.zCowl + 0.08], c: 0x2a4a7a });
   // Wipers, antenna, fuel cap bezel
   for (const s of [1, -1]) {
     const wx = s * 0.36 + 0.08;
@@ -334,14 +518,25 @@ export function buildVisual(vehicle) {
     const hy = b.hoodYFront + 0.024 + (b.hoodCrown ?? 0.035);
     HB.add(sphere(0.03, 14, 10), M.vcMetal, { p: [0, hy + 0.02, b.zNose - 0.12], s: [0.7, 0.8, 3], c: CHROME });
     HB.add(rbox(0.016, 0.012, 0.6, 0.005, 1), M.vcMetal, { p: [0, hy + 0.008, b.zNose - 0.48], r: [-(b.hoodYFront - b.hoodYRear) / (b.zNose - b.zHoodRear), 0, 0], c: CHROME });
-  } else if (!sedan) HB.add(rbox(0.5, 0.012, 0.03, 0.004, 1), M.vcMetal, { p: [0, b.hoodYFront + 0.023 + (b.hoodCrown ?? 0.035), b.zNose - 0.05], c: CHROME });
-  else HB.add(rbox(0.03, 0.05, 0.03, 0.008, 1), M.vcMetal, { p: [0, b.hoodYFront + 0.07, b.zNose - 0.06], c: CHROME });
+  } else if (!car) { if (!b.front?.fenders) HB.add(rbox(0.5, 0.012, 0.03, 0.004, 1), M.vcMetal, { p: [0, b.hoodYFront + 0.023 + (b.hoodCrown ?? 0.035), b.zNose - 0.05], c: CHROME }); }
+  else if (b.ornament || b.make === "Sable") {
+    HB.add(rbox(0.03, 0.06, 0.05, 0.008, 1), M.vcMetal, { p: [0, b.hoodYFront + 0.075, b.zNose - 0.07], c: CHROME });
+    HB.add(rbox(0.06, 0.012, 0.03, 0.005, 1), M.vcMetal, { p: [0, b.hoodYFront + 0.04, b.zNose - 0.07], c: CHROME });
+  } else if (b.front?.lamps !== "aero") HB.add(rbox(0.03, 0.05, 0.03, 0.008, 1), M.vcMetal, { p: [0, b.hoodYFront + 0.07, b.zNose - 0.06], c: CHROME });
+
+  // ── Contact shadow: the soft dark patch where the body meets the ground (the sun shadow alone leaves it floating)
+  const shadow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), contactShadowMaterial());
+  shadow.rotation.x = -Math.PI / 2; shadow.position.set(0, 0.015, (def.zFront + def.zRear) / 2);
+  shadow.scale.set(def.halfW * 2 + 0.55, def.zFront - def.zRear + 0.5, 1);
+  shadow.renderOrder = 1; shadow.raycast = () => {}; shadow.castShadow = false; shadow.receiveShadow = false; shadow.name = "contactShadow";
+  root.add(shadow);
 
   // ── Interior ──
   const interior = buildInterior(S, def, lamps);
   for (const o of interior.own) root.add(o);
 
   // ── Assemble ──
+  S.route = null;
   S.build(root, { name: "body" });
   const mkPivot = (batch, origin, name) => {
     const g = new THREE.Group(); g.name = name; g.position.set(...origin);
@@ -351,11 +546,31 @@ export function buildVisual(vehicle) {
   };
   const doorL = mkPivot(DB.L, [hw - 0.03, 0, b.zDoorFront], "door:driver");
   const doorR = mkPivot(DB.R, [-(hw - 0.03), 0, b.zDoorFront], "door:passenger");
+  // Breakable parts, each its own group: mirrors ride on their doors, the rest on the body
+  const partG = {};
+  for (const [k, batch] of Object.entries(PB)) {
+    if (!batch.by.size) continue;
+    const door = k === "mirrorL" ? doorL : k === "mirrorR" ? doorR : null;
+    const g = new THREE.Group(); g.name = "part:" + k;
+    batch.build(g, { origin: door ? door.position.toArray() : null, name: k });
+    (door || root).add(g);
+    partG[k] = g;
+  }
   const hoodG = mkPivot(HB, hoodOrigin, "hood");
-  const rearG = mkPivot(rearB, rearOrigin, def.rearDoor);
+  // Rear opening: one hinged lid (trunk, tailgate, liftgate), a pair of barn doors, a roll-up door, or nothing
+  let rearG = null, barnG = null, rollG = null;
+  if (rearOrigin && def.rearDoor) rearG = mkPivot(rearB, rearOrigin, def.rearDoor);
+  else if (rearInfo.kind === "barn") {
+    rearG = new THREE.Group(); rearG.name = def.rearDoor; root.add(rearG);
+    barnG = rearInfo.doors.map((d) => { const g = new THREE.Group(); g.position.set(...d.hinge); d.batch.build(g, { origin: d.hinge, name: "rear" }); rearG.add(g); return g; });
+  } else if (rearInfo.kind === "rollup") {
+    rollG = mkPivot(rearInfo.batch, [0, 0, 0], def.rearDoor);
+    rollG.position.set(...rearInfo.origin); rearG = rollG;
+  }
 
   // Fuel filler, cargo floor proxy
   const fuelCap = new THREE.Group(); fuelCap.name = "fuelCap"; fuelCap.position.set(...b.fuelCap);
+  if (brazos) fuelCap.position.x = sideX(b.fuelCap[2], b.fuelCap[1]) + 0.006;
   const fb = new Batch();
   fb.add(cyl(0.05, 0.05, 0.012, 14, "x"), M.vcMetal, { c: 0x9a9a96 });
   fb.add(cyl(0.035, 0.03, 0.03, 12, "x"), M.vcMetal, { p: [0.012, 0, 0], c: CHROME });
@@ -374,6 +589,16 @@ export function buildVisual(vehicle) {
     g.add(proxy); root.add(g);
     return { g, proxy, part: null };
   };
+  // Seat volumes behind each front door: you can only aim at a seat (and get in) while its door stands open
+  const seatVol = (x, name) => {
+    // centred where the seat shows through the door opening (the back of a seat often sits behind the B-pillar)
+    const zc = clamp(b.seatZ + 0.15, b.zDoorRear + 0.32, b.zDoorFront - 0.32);
+    const g = new THREE.Group(); g.name = "seat:" + name; g.position.set(x, b.seatY + 0.28, zc);
+    g.add(new THREE.Mesh(box(Math.min(0.62, hw - 0.12), 0.85, 0.8), M.proxy)); g.visible = false; root.add(g);
+    return g;
+  };
+  const seatVols = { driver: seatVol(b.seatX, "driver"), passenger: seatVol(-b.seatX, "passenger") };
+  const tandemHubs = [];
   const bays = {
     engine: bay("engine", [0, b.engineY, b.engineZ], [0.6, 0.6, 0.85]),
     battery: bay("battery", bp, [0.2, 0.22, 0.3]),
@@ -390,19 +615,31 @@ export function buildVisual(vehicle) {
     holder.rotation.z = w.x > 0 ? -Math.PI / 2 : Math.PI / 2;
     const drum = drumMesh(def.wheelR); holder.add(drum);
     spin.add(holder); squash.add(spin); steer.add(squash); hub.add(steer); root.add(hub);
-    return { hub, steer, squash, spin, holder, wheel: null, wheelId: null };
+    if (!w.front && def.tandem) hub.position.z = w.z + def.tandem / 2;
+    return { hub, steer, squash, spin, holder, wheel: null, wheel2: null, wheelId: null, rear: !w.front, i };
   });
+  // Tandem: the second driven axle behind the first – visual only (the physics wheel sits between the two)
+  if (def.tandem) for (const i of [2, 3]) {
+    const w = def.wheels[i], hub = new THREE.Group(); hub.position.set(w.x, def.wheelR, w.z - def.tandem / 2);
+    const spin = new THREE.Group(), holder = new THREE.Group(); holder.rotation.z = w.x > 0 ? -Math.PI / 2 : Math.PI / 2;
+    holder.add(drumMesh(def.wheelR)); spin.add(holder); hub.add(spin); root.add(hub);
+    tandemHubs.push({ hub, spin, holder, wheel: null, wheel2: null, wheelId: null, rear: true, i, squash: hub });
+  }
   // Rear axle follows the rear wheels
-  const axle = new THREE.Group(); axle.position.set(0, def.wheelR, def.axleR);
-  const ab = new Batch();
-  ab.add(cyl(0.04, 0.04, def.track - 0.12, 8, "x"), M.vcRough, { c: 0x1d1a18 });
-  ab.add(sphere(0.13, 10, 8), M.vcRough, { s: [1, 1, 1.1], c: 0x221e1b });
-  ab.build(axle); root.add(axle);
+  const axles = (def.tandem ? [def.axleR + def.tandem / 2, def.axleR - def.tandem / 2] : [def.axleR]).map((z) => {
+    const axle = new THREE.Group(); axle.position.set(0, def.wheelR, z);
+    const ab = new Batch(), big = def.wheelR > 0.45;
+    ab.add(cyl(big ? 0.07 : 0.04, big ? 0.07 : 0.04, def.track - 0.12, 8, "x"), M.vcRough, { c: 0x1d1a18 });
+    ab.add(sphere(big ? 0.22 : 0.13, 10, 8), M.vcRough, { s: [1, 1, 1.1], c: 0x221e1b });
+    ab.build(axle); root.add(axle);
+    return axle;
+  });
+  const axle = axles[0];
 
   // ── Crash damage (Vehicle.addDent): skin vertices near a dent are pushed in with a crumpled, faceted finish and the
   // paint scraped toward bare metal; a heavy front hit or a crushed roof cracks the windscreen. Wheels, axle and the engine-bay
   // parts are left alone. Undamaged positions are kept per geometry so a repair can rebuild from them.
-  const keepOut = new Set([...hubs.map((h) => h.hub), axle, bays.engine.g, bays.battery.g, bays.radiator.g, fuelCap, cargo]);
+  const keepOut = new Set([shadow, ...hubs.map((h) => h.hub), ...tandemHubs.map((h) => h.hub), ...axles, bays.engine.g, bays.battery.g, bays.radiator.g, fuelCap, cargo]);
   const painted = new Set([paint, paintF, paintR]);
   const skinMeshes = () => {
     const out = [];
@@ -433,10 +670,47 @@ export function buildVisual(vehicle) {
     for (const dn of vehicle.dents) dent(dn);
   };
   const bursts = [];
+  const lampSet = new Set(Object.values(lamps));
+  const radBase = { p: bays.radiator.g.position.clone(), cap: radCap.position.clone() };
+  let radTilt = vehicle.radLoose ? 1 : 0, dripT = 0;
+  // Which way a part flies when it comes off, in the vehicle's frame (+x left, +z forward)
+  const flyDir = { bumperF: [0, 0.45, 1], headL: [0.3, 0.5, 1], headR: [-0.3, 0.5, 1], bumperR: [0, 0.45, -1], tailL: [0.3, 0.5, -1],
+    tailR: [-0.3, 0.5, -1], mirrorL: [1, 0.4, 0.1], mirrorR: [-1, 0.4, 0.1] };
 
   const rig = {
-    root, parts: { doors: { driver: doorL, passenger: doorR, hood: hoodG, [def.rearDoor]: rearG }, fuelCap, oilCap, dipstick, radCap, hubs: hubs.map((h) => h.hub), bays: { engine: bays.engine.g, battery: bays.battery.g, radiator: bays.radiator.g }, cargo },
-    lampPos, lamps, needles: interior.needles, _n: { speed: 0, rpm: 0, fuel: 0, temp: 0 }, lit: false,
+    root, parts: { doors: { driver: doorL, passenger: doorR, hood: hoodG, ...(def.rearDoor && rearG ? { [def.rearDoor]: rearG } : {}) }, fuelCap, oilCap, dipstick, radCap, hubs: hubs.map((h) => h.hub), bays: { engine: bays.engine.g, battery: bays.battery.g, radiator: bays.radiator.g }, cargo, seats: seatVols, radio: interior.radio },
+    lampPos, lamps, flashers, needles: interior.needles, _n: { speed: 0, rpm: 0, fuel: 0, temp: 0 }, lit: false, _t: 0,
+
+    // Breakable parts (breakage.js)
+    hasPart(k) { return !!partG[k]; },
+    syncLost() { for (const [k, g] of Object.entries(partG)) g.visible = !vehicle.lost[k]; },
+    // Knock a part off: a copy of its mesh (dents and all) flies off as debris and the part on the vehicle is hidden
+    detach(k) {
+      const g = partG[k];
+      if (!g || !g.visible) return;
+      const parent = vehicle.mesh.parent;
+      if (parent) {
+        vehicle.mesh.updateMatrixWorld(true);
+        const piece = g.clone(true), own = [];
+        piece.traverse((o) => {
+          if (!o.isMesh) return;
+          o.geometry = o.geometry.clone();
+          if (lampSet.has(o.material)) {            // a lamp's own material glows with the lights: the loose one stays dark
+            const m = o.material.clone(); m.emissiveIntensity = 0; if (m.transparent) m.opacity = Math.max(m.opacity, 0.6);
+            own.push(m); o.material = m;
+          }
+          o.castShadow = true;
+        });
+        g.matrixWorld.decompose(piece.position, piece.quaternion, piece.scale);
+        const f = flyDir[k] || [0, 0.5, 0], r = vehicle.rand;
+        const dir = new THREE.Vector3(f[0], f[1], f[2]).applyQuaternion(vehicle.quat);
+        const vel = vehicle.vel.clone().multiplyScalar(0.7).addScaledVector(dir, 1.5 + r() * 2.5);
+        const spin = new THREE.Vector3(r() - 0.5, r() - 0.5, r() - 0.5).multiplyScalar(9);
+        addPiece(parent, piece, vel, spin, own);
+        sfx(k.startsWith("bumper") ? "debris" : "glass_crack", { pos: piece.position, vol: 0.8 });
+      }
+      g.visible = false;
+    },
 
     slotsChanged() {
       for (const k of ["engine", "battery", "radiator"]) {
@@ -454,13 +728,21 @@ export function buildVisual(vehicle) {
           for (const s of stables) { const c = bayK.part.getObjectByName(s.name); if (c) s.add(c); }
         }
       }
-      hubs.forEach((h, i) => {
-        const item = vehicle.slots[WHEEL_SLOTS[i]], id = item ? item.id + ":" + item.type : null;
-        if (h.wheelId === id) return;
+      for (const h of [...hubs, ...tandemHubs]) {
+        const item = vehicle.slots[WHEEL_SLOTS[h.i]], id = item ? item.id + ":" + item.type : null;
+        if (h.wheelId === id) continue;
         h.wheelId = id;
-        if (h.wheel) { h.holder.remove(h.wheel); disposeTree(h.wheel); h.wheel = null; }
-        if (item) { h.wheel = makePartMesh(item.type, item); h.holder.add(h.wheel); }
-      });
+        for (const k of ["wheel", "wheel2"]) if (h[k]) { h.holder.remove(h[k]); disposeTree(h[k]); h[k] = null; }
+        if (!item) continue;
+        h.wheel = makePartMesh(item.type, item); h.holder.add(h.wheel);
+        if (def.dual && h.rear) {
+          // Twin rear tyres: the outer one as fitted, the inner one reversed, the pair centred on the hub
+          const off = (def.wheelW + 0.03) / 2;
+          h.wheel.position.y = off;
+          h.wheel2 = makePartMesh(item.type, item); h.wheel2.rotation.z = Math.PI; h.wheel2.position.y = -off;
+          h.holder.add(h.wheel2);
+        }
+      }
     },
 
     update(dt, env) {
@@ -477,6 +759,24 @@ export function buildVisual(vehicle) {
         if (dn.sparks > 0 && vehicle.mesh.parent) bursts.push(sparkBurst(vehicle, dn));
       }
       for (let i = bursts.length - 1; i >= 0; i--) if (!bursts[i].step(dt)) bursts.splice(i, 1);
+      // A radiator knocked off its mounts sags forward in the bay and drips coolant; standing still it leaves a puddle
+      const loose = v.radLoose && !!v.slots.radiator;
+      radTilt += ((loose ? 1 : 0) - radTilt) * Math.min(1, dt * 6);
+      if (!loose && radTilt < 0.002) radTilt = 0;
+      if (radTilt > 0.001 || bays.radiator.g.rotation.x) {
+        for (const [o, base] of [[bays.radiator.g, radBase.p], [radCap, radBase.cap]]) {
+          o.rotation.x = radTilt * 0.38; o.position.set(base.x, base.y - radTilt * 0.07, base.z + radTilt * 0.03);
+        }
+      }
+      if (loose && v.coolant > 0 && vehicle.mesh.parent) {
+        dripT += dt * 14;
+        if (dripT >= 1) {
+          const at = v.localToWorld(0, b.radiatorY - def.comH - 0.22, b.radiatorZ);
+          for (; dripT >= 1; dripT--) drip(vehicle.mesh.parent, at.x, at.y, at.z);
+          if (Math.abs(v.speed) < 0.6 && v.leaked > 0) { puddle(vehicle.mesh.parent, vehicle, at.x, at.z, v.leaked); v.leaked = 0; }
+          else if (Math.abs(v.speed) >= 0.6) v.leaked = 0;
+        }
+      }
       // Wheels and suspension
       for (let i = 0; i < 4; i++) {
         const h = hubs[i], w = v.wheels[i], item = v.slots[WHEEL_SLOTS[i]];
@@ -486,15 +786,20 @@ export function buildVisual(vehicle) {
         const flat = item && item.flat;
         h.squash.scale.y = flat ? 0.86 : 1;
       }
+      for (const th of tandemHubs) { const src = hubs[th.i]; th.hub.position.y = src.hub.position.y; th.spin.rotation.x = src.spin.rotation.x; }
       const yl = hubs[2].hub.position.y, yr = hubs[3].hub.position.y;
-      axle.position.y = (yl + yr) / 2; axle.rotation.z = Math.atan2(yl - yr, d.track);
+      for (const ax of axles) { ax.position.y = (yl + yr) / 2; ax.rotation.z = Math.atan2(yl - yr, d.track); }
       // Hinged panels
       const D = v.doors, H = d.doorHinge, ease = (t) => t * t * (3 - 2 * t);
       doorL.rotation.y = -ease(D.driver) * H.driver.open;
+      seatVols.driver.visible = D.driver > 0.6; seatVols.passenger.visible = D.passenger > 0.6;
       doorR.rotation.y = ease(D.passenger) * H.passenger.open;
       hoodG.rotation.x = -ease(D.hood) * H.hood.open;
-      rearG.rotation.x = (sedan ? 1 : -1) * ease(D[d.rearDoor]) * H[d.rearDoor].open;
-      if (sedan) cargo.visible = D.trunk > 0.6;
+      const ro = d.rearDoor ? ease(D[d.rearDoor] || 0) * (H[d.rearDoor]?.open ?? 1) : 0;
+      if (barnG) { barnG[0].rotation.y = -ro; barnG[1].rotation.y = ro; }
+      else if (rollG) rollG.scale.y = 1 - 0.9 * ro;
+      else if (rearG) rearG.rotation.x = (pickup ? -1 : 1) * ro;
+      if (d.rearDoor && d.rearDoor !== "tailgate") cargo.visible = (D[d.rearDoor] || 0) > 0.6;
       // Steering wheel
       interior.wheelSpin.rotation.z = -(v.steer / d.steerLock) * 4.2;
       // Instruments (electrical gauges fall to rest with the ignition off)
@@ -517,8 +822,21 @@ export function buildVisual(vehicle) {
       rig.lit = lit;
       lamps.gauges.emissiveIntensity = lit ? 0.5 : 0;
       lamps.head.emissiveIntensity = lit ? 3.2 : 0;
+      // Hidden headlamps: the doors flip up while the lamps are on
+      for (const lc of K.lampCovers || []) { lc.open += ((lit ? 1 : 0) - lc.open) * Math.min(1, dt * 5); lc.pivot.rotation.x = lc.open * 1.5; }
       lamps.amber.emissiveIntensity = lit ? 0.9 : 0;
       lamps.tail.emissiveIntensity = (lit ? 0.7 : 0) + (v.brake > 0.1 && power ? 2.6 : 0);
+      lamps.marker.emissiveIntensity = lit ? 1.2 : 0;
+      if (flashers.length) {
+        // Emergency and warning lights: a wig-wag while the lamps are on with the engine running (the taxi sign just glows)
+        rig._t += dt;
+        const on2 = lit && v.ign === "running", ph = (rig._t * 1.6) % 1;
+        for (const f of flashers) {
+          if (f.kind === "sign") { f.mat.emissiveIntensity = lit ? 0.8 : 0; continue; }
+          const a = f.kind === "blue" ? ph > 0.5 && ph < 0.61 || ph > 0.7 && ph < 0.81 : f.kind === "amber" ? (rig._t * 1.3) % 1 < 0.5 : ph < 0.11 || (ph > 0.2 && ph < 0.31);
+          f.mat.emissiveIntensity = on2 ? (a ? 4 : 0.15) : 0.15;
+        }
+      }
     },
 
     stats() {
@@ -530,15 +848,34 @@ export function buildVisual(vehicle) {
     dispose() {
       vehicle.mesh.remove(root);
       disposeTree(root);
-      for (const m of Object.values(lamps)) m.dispose();
+      for (const m of Object.values(lamps)) m?.dispose();
       for (const bu of bursts) bu.dispose();
       bursts.length = 0;
     },
   };
   rig.slotsChanged();
+  rig.syncLost();
   vehicle.dentQ.length = 0; vehicle.dentsReset = false;
   for (const dn of vehicle.dents) dent(dn);
   return rig;
+}
+
+// Shared soft rounded-rectangle shadow texture for contact shadows
+let _cs = null;
+function contactShadowMaterial() {
+  if (_cs) return _cs;
+  const S = 128, c = document.createElement("canvas"); c.width = c.height = S;
+  const g = c.getContext("2d"), img = g.createImageData(S, S);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const u = Math.abs(x / (S - 1) * 2 - 1), v = Math.abs(y / (S - 1) * 2 - 1);
+    const d = Math.pow(Math.pow(u, 6) + Math.pow(v, 6), 1 / 6);              // superellipse: rounded rectangle
+    const a = Math.max(0, Math.min(1, (1 - d) / 0.42)), i = (y * S + x) * 4;
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = 0; img.data[i + 3] = Math.round(255 * Math.pow(a, 1.6) * 0.72);
+  }
+  g.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  _cs = new THREE.MeshBasicMaterial({ map: t, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4, toneMapped: false });
+  return _cs;
 }
 
 // ── Crash damage helpers ──
@@ -715,7 +1052,8 @@ function mixc(a, c, t) {
 // Dashboard, instruments, steering wheel, pedals, seats, mirror, visors. Static parts go into batch S; the moving bits
 // (steering wheel, needles) are returned as objects to add under the model root (they are parented by `own`).
 function buildInterior(S, def, lamps) {
-  const b = def.body, sedan = b.style === "sedan", hw = b.hw, belt = b.beltY, fy = b.floorY;
+  const b = def.body, sedan = b.style === "sedan", car = def.cls === "car", hw = b.hw, belt = b.beltY, fy = b.floorY;
+  const truckCab = b.style === "pickup" || b.style === "cab";
   const INT = b.interior, DASH = b.dash, HEAD = b.headliner;
   const dz = b.dashZ, zc = b.zCowl - 0.03, sx = b.seatX;
   const dw = (hw - 0.085) * 2;
@@ -747,6 +1085,9 @@ function buildInterior(S, def, lamps) {
   });
   // Dash details: radio, heater slides, glovebox, vents
   const fz = dz + 0.006;
+  const radio = new THREE.Mesh(box(0.245, 0.105, 0.045), M.proxy);
+  radio.name = "Dashboard radio";
+  radio.position.set(-0.02, belt - 0.085, fz - 0.021);
   S.add(rbox(0.2, 0.065, 0.02, 0.006, 1), M.vc, { p: [-0.02, belt - 0.085, fz], c: 0x0d0d0d });
   S.add(box(0.11, 0.022, 0.004), M.vc, { p: [-0.02, belt - 0.075, fz - 0.011], c: 0xb9a66a });
   for (const x of [-0.105, 0.065]) S.add(cyl(0.012, 0.012, 0.025, 8, "z"), M.vcMetal, { p: [x, belt - 0.09, fz - 0.016], c: CHROME });
@@ -754,12 +1095,12 @@ function buildInterior(S, def, lamps) {
   for (let i = 0; i < 3; i++) S.add(box(0.012, 0.014, 0.02), M.vc, { p: [-0.07 + i * 0.05 + (i === 1 ? 0.02 : 0), belt - 0.16 + i * 0.008, fz + 0.012], c: BLACK });
   S.add(rbox(0.36, 0.13, 0.012, 0.01, 1), M.vc, { p: [-(hw - 0.42), belt - 0.105, fz + 0.012], r: [0.1, 0, 0], c: mixc(DASH, 0xffffff, 0.06) });
   S.add(cyl(0.012, 0.012, 0.012, 8, "z"), M.vcMetal, { p: [-(hw - 0.42), belt - 0.06, fz - 0.002], c: CHROME });
-  for (const x of [hw - 0.2, -(hw - 0.2), 0.14 - (sedan ? 0.3 : 0.28)]) S.add(rbox(0.13, 0.045, 0.012, 0.006, 1), M.vc, { p: [x, belt - 0.005, dz + 0.003], r: [0.2, 0, 0], c: 0x090909 });
+  for (const x of [hw - 0.2, -(hw - 0.2), 0.14 - (car ? 0.3 : 0.28)]) S.add(rbox(0.13, 0.045, 0.012, 0.006, 1), M.vc, { p: [x, belt - 0.005, dz + 0.003], r: [0.2, 0, 0], c: 0x090909 });
   S.add(box(dw - 0.1, 0.004, 0.2), M.vc, { p: [0, belt + 0.045, (zc + dz) / 2 + 0.02], c: mixc(DASH, 0x000000, 0.25) });     // dash top pad (dusty)
   // Steering column and wheel
-  const R = b.wheelDia / 2, tilt = sedan ? 0.38 : 0.46;
+  const R = b.wheelDia / 2, tilt = b.wheelTilt ?? (car ? 0.38 : 0.46);
   const col = new THREE.Group();
-  col.position.set(sx, belt - (sedan ? 0.12 : 0.13), dz - 0.26); col.rotation.x = tilt;
+  col.position.set(sx, belt - (car ? 0.12 : 0.13) - (tilt > 0.7 ? 0.08 : 0), dz - 0.26 - (tilt > 0.7 ? 0.1 : 0)); col.rotation.x = tilt;
   const cb = new Batch();
   cb.add(cyl(0.028, 0.028, 0.36, 10, "z"), M.vc, { p: [0, 0, 0.19], c: mixc(DASH, 0x000000, 0.2) });
   cb.add(tube([[-0.03, 0, 0.1], [-0.12, 0.04, 0.09], [-0.2, 0.09, 0.06]], 0.006, 8, 5), M.vcMetal, { c: CHROME });         // column shifter
@@ -768,12 +1109,24 @@ function buildInterior(S, def, lamps) {
   cb.add(sphere(0.011, 6, 5), M.vc, { p: [0.13, 0.015, 0.075], c: BLACK });
   cb.build(col, { shadow: false });
   const spin = new THREE.Group(); col.add(spin);
-  const wb = new Batch(), rimC = sedan ? 0x15171a : 0x17120f;
+  const wb = new Batch(), rimC = car ? 0x15171a : 0x17120f;
+  if (def.type === "pickup") {
+    // Thick moulded rim with finger grips, two spokes swept down from a padded horn button, chrome horn ring
+    wb.add(torus(R, 0.018, 40, 10, "z"), M.vc, { c: rimC });
+    for (let k = 0; k < 24; k++) { const a = (k / 24) * Math.PI * 2; if (Math.sin(a) > 0.2) continue; wb.add(sphere(0.012, 6, 4), M.vc, { p: [Math.cos(a) * (R - 0.012), Math.sin(a) * (R - 0.012), 0.004], c: rimC }); }
+    for (const s of [1, -1]) {
+      const a = -0.42, ex = s * Math.cos(a) * (R - 0.01), ey = Math.sin(a) * (R - 0.01);
+      wb.add(tube([[s * 0.05, -0.02, 0.035], [s * 0.11, -0.05, 0.02], [ex, ey, 0.0]], 0.016, 10, 8), M.vc, { c: rimC });
+    }
+    wb.add(rbox(0.13, 0.1, 0.06, 0.035, 3), M.vc, { p: [0, -0.015, 0.035], c: mixc(rimC, 0xffffff, 0.06) });
+    wb.add(cyl(0.016, 0.016, 0.006, 16, "z"), M.vcMetal, { p: [0, -0.015, 0.004], c: 0x9a8a6a });
+  } else {
   wb.add(torus(R, 0.014, 30, 8, "z"), M.vc, { c: rimC });
   wb.add(rbox(0.1, 0.07, 0.045, 0.02), M.vc, { p: [0, -0.005, 0.02], c: rimC });
   wb.add(box(R * 2 - 0.02, 0.028, 0.012), M.vc, { p: [0, 0, 0.012], c: rimC });
   wb.add(box(0.03, R - 0.01, 0.012), M.vc, { p: [0, -R / 2, 0.012], c: rimC });
   wb.add(cyl(0.022, 0.022, 0.008, 12, "z"), M.vcMetal, { p: [0, -0.005, -0.004], c: CHROME });
+  }
   wb.build(spin, { shadow: false });
   // Pedals
   S.add(rbox(0.11, 0.07, 0.02, 0.008, 1), M.vc, { p: [sx + 0.02, fy + 0.15, dz + 0.1], r: [-0.5, 0, 0], c: BLACK });
@@ -781,29 +1134,47 @@ function buildInterior(S, def, lamps) {
   S.add(rbox(0.05, 0.15, 0.018, 0.008, 1), M.vc, { p: [sx - 0.16, fy + 0.11, dz + 0.13], r: [-0.75, 0, 0], c: BLACK });
   S.add(rbox(0.06, 0.05, 0.02, 0.008, 1), M.vc, { p: [sx + 0.3, fy + 0.2, dz + 0.12], r: [-0.5, 0, 0], c: BLACK });
   // Floor: rubber mat, transmission tunnel, kick-up to the firewall
-  S.add(box(hw * 2 - 0.2, 0.012, b.zCowl - 0.1 - (sedan ? b.zDeckFront + 0.4 : b.zCabBack + 0.05)), M.vc, { p: [0, fy + 0.006, (b.zCowl - 0.1 + (sedan ? b.zDeckFront + 0.4 : b.zCabBack + 0.05)) / 2], c: 0x151414 });
+  const floorEnd = sedan ? b.zDeckFront + 0.4 : truckCab ? b.zCabBack + 0.05 : b.cargoBay || b.medical ? b.seatZ - 0.45 : b.zTail + 0.1;
+  S.add(box(hw * 2 - 0.2, 0.012, b.zCowl - 0.1 - floorEnd), M.vc, { p: [0, fy + 0.006, (b.zCowl - 0.1 + floorEnd) / 2], c: 0x151414 });
   S.add(rbox(0.3, 0.14, 1.1, 0.05), M.vc, { p: [0, fy + 0.02, dz - 0.25], c: 0x181716 });
   S.add(box(hw * 2 - 0.2, 0.3, 0.012), M.vc, { p: [0, fy + 0.12, dz + 0.22], r: [-0.6, 0, 0], c: 0x151414 });
   // Seats
   const seat = (z, w, x = 0) => {
     S.add(rbox(w, 0.17, 0.52, 0.06, 3), M.fabric, { p: [x, b.seatY - 0.04, z], r: [0.06, 0, 0] });
-    S.add(rbox(w, 0.6, 0.15, 0.06, 3), M.fabric, { p: [x, b.seatY + 0.3, z - 0.31], r: [-0.2, 0, 0] });
+    const backZ = z - (def.type === "pickup" ? 0.205 : 0.31);
+    S.add(rbox(w, 0.6, 0.15, 0.06, 3), M.fabric, { p: [x, b.seatY + 0.3, backZ], r: [-0.2, 0, 0] });
     S.add(box(w - 0.1, b.seatY - 0.12 - fy, 0.4), M.vc, { p: [x, (b.seatY - 0.12 + fy) / 2, z], c: 0x171615 });
   };
-  if (!sedan) seat(b.seatZ, hw * 2 - 0.36);
-  else {
-    seat(b.seatZ, hw * 2 - 0.4);
-    seat(b.zDoor2Rear + 0.22, hw * 2 - 0.44);
+  const bucket = (z, x) => {
+    seat(z, 0.5, x);
+    S.add(rbox(0.26, 0.2, 0.09, 0.03), M.fabric, { p: [x, b.seatY + 0.66, z - 0.39], r: [-0.2, 0, 0] });
+  };
+  // Vinyl bus bench: low cushion, tall square back with a grab rail
+  const busSeat = (z, x, w) => {
+    S.add(rbox(w, 0.14, 0.42, 0.05, 2), M.vc, { p: [x, b.seatY - 0.04, z], c: INT });
+    S.add(rbox(w, 0.62, 0.1, 0.05, 2), M.vc, { p: [x, b.seatY + 0.32, z - 0.26], r: [-0.08, 0, 0], c: INT });
+    S.add(rbox(w - 0.04, 0.03, 0.03, 0.012, 1), M.vcMetal, { p: [x, b.seatY + 0.64, z - 0.27], c: CHROME });
+    S.add(box(0.03, b.seatY - fy - 0.1, 0.03), M.vcMetal, { p: [x - Math.sign(x) * (w / 2 - 0.06), (b.seatY + fy) / 2 - 0.05, z], c: 0x8a8a86 });
+  };
+  if (b.busSeats) {
+    bucket(b.seatZ, sx);
+    for (const z of busRows(b)) for (const s of [1, -1]) busSeat(z, s * (hw - 0.5), 0.86);
+  } else if (b.buckets) { bucket(b.seatZ, sx); bucket(b.seatZ, -sx); }
+  else seat(b.seatZ, hw * 2 - (car ? 0.4 : 0.36));
+  for (const z of b.seatRows || []) seat(z, hw * 2 - 0.44);
+  if (sedan && b.seatRows?.length) {
     S.add(box(hw * 2 - 0.3, 0.02, b.zDoor2Rear - 0.1 - b.zDeckFront), M.vc, { p: [0, belt - 0.02, (b.zDoor2Rear - 0.1 + b.zDeckFront) / 2 - 0.02], c: mixc(INT, 0x000000, 0.3) });   // parcel shelf
-    for (const s of [1, -1]) { S.add(rbox(0.16, 0.2, 0.09, 0.03), M.fabric, { p: [s * 0.36, b.seatY + 0.66, b.seatZ - 0.39], r: [-0.2, 0, 0] }); }
   }
+  if (car && !b.buckets) for (const s of [1, -1]) S.add(rbox(0.16, 0.2, 0.09, 0.03), M.fabric, { p: [s * 0.36, b.seatY + 0.66, b.seatZ - 0.39], r: [-0.2, 0, 0] });
+  // Van engine cover between the front seats
+  if (def.cls === "van") S.add(rbox(0.5, 0.36, 0.7, 0.08), M.vc, { p: [0, fy + 0.18, b.zCowl - 0.3], c: mixc(INT, 0x000000, 0.25) });
   // Rear wall trim (pickup), mirror, visors, dome lamp
-  if (!sedan) S.add(box(hw * 2 - 0.22, belt - fy, 0.02), M.vc, { p: [0, (belt + fy) / 2, b.zCabBack + 0.03], c: INT });
+  if (truckCab) S.add(box(hw * 2 - 0.22, belt - fy, 0.02), M.vc, { p: [0, (belt + fy) / 2, b.zCabBack + 0.03], c: INT });
   const my = b.roofY - 0.15, mz = b.zRoofFront - 0.09;
   S.add(cyl(0.008, 0.008, 0.09, 6), M.vc, { p: [0, my + 0.05, mz + 0.03], r: [0.5, 0, 0], c: BLACK });
   S.add(rbox(0.24, 0.065, 0.025, 0.012), M.vc, { p: [0, my, mz], c: BLACK });
   S.add(new THREE.PlaneGeometry(0.22, 0.05), M.mirror, { p: [0, my, mz - 0.0135], r: [0, Math.PI, 0] });
   for (const s of [1, -1]) S.add(rbox(0.38, 0.014, 0.15, 0.006, 1), M.vc, { p: [s * 0.37, b.roofY - 0.085, b.zRoofFront - 0.16], r: [0.12, 0, 0], c: HEAD });
   S.add(rbox(0.1, 0.012, 0.06, 0.005, 1), M.vc, { p: [0, b.roofY - 0.035, (b.zRoofFront + b.zRoofRear) / 2], c: 0xd9d4bc });
-  return { needles, wheelSpin: spin, own: [cl, col] };
+  return { needles, wheelSpin: spin, own: [cl, col, radio], radio };
 }

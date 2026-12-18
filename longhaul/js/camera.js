@@ -16,6 +16,7 @@ export class CameraRig {
     this.camera = camera;
     this.chasePos = new THREE.Vector3();
     this.chaseReady = false;
+    this.chaseYaw = 0; this.chaseY = 0;
     this.shakeAmt = 0;
     this.menuAngle = 0.6;
     this.fovKick = 0;
@@ -27,7 +28,7 @@ export class CameraRig {
   // motion: 0..1 preference (0 = no bob, sway, shake or speed FOV)
   cab(dt, vehicle, look, motion) {
     const cam = this.camera;
-    vehicle.seatEye(tmp);
+    if (vehicle.renderEye) vehicle.renderEye(tmp); else vehicle.seatEye(tmp);
     const m = vehicle.camMotion;
     if (m && motion > 0) {
       tmp2.set(m.x || 0, m.y || 0, m.z || 0).multiplyScalar(motion).applyQuaternion(vehicle.quat);
@@ -35,27 +36,41 @@ export class CameraRig {
     }
     cam.position.copy(tmp);
     euler.set(look.pitch, look.yaw, (m && m.roll ? m.roll : 0) * motion);
-    cam.quaternion.copy(vehicle.quat).multiply(lookQ.setFromEuler(euler));
+    cam.quaternion.copy(vehicle.renderQuat || vehicle.quat).multiply(lookQ.setFromEuler(euler));
     cam.rotateY(Math.PI); // the camera looks down −z, vehicles face +z
   }
 
   // zoom: distance multiplier (prefs.chaseZoom, 0.5 close … 2.5 far)
+  // The camera sits a fixed distance behind the vehicle and swings round after it in a turn (the heading is smoothed,
+  // not the position, so it never drops further back as speed rises); its height is smoothed so suspension and small
+  // bumps don't shake the frame. It follows the drawn, interpolated pose.
   chase(dt, vehicle, look, zoom = 1) {
-    const cam = this.camera;
-    fwd.set(0, 0, 1).applyQuaternion(vehicle.quat);
+    const cam = this.camera, pos = vehicle.renderPos || vehicle.pos;
+    fwd.set(0, 0, 1).applyQuaternion(vehicle.renderQuat || vehicle.quat);
     fwd.y = 0;
-    if (fwd.lengthSq() < 0.01) fwd.set(0, 0, 1);
-    fwd.normalize().applyAxisAngle(Y, look.yaw);
-    const dist = 7.6 * zoom, height = 2.9 * (0.55 + 0.45 * zoom) + Math.max(-1, Math.min(2.5, look.pitch * 3));
-    tmp.copy(vehicle.pos).addScaledVector(fwd, -dist);
-    tmp.y = Math.max(vehicle.pos.y + height, heightAt(tmp.x, tmp.z) + 0.9);
-    if (!this.chaseReady) { this.chasePos.copy(tmp); this.chaseReady = true; }
-    else this.chasePos.lerp(tmp, 1 - Math.exp(-dt * 5.5));
-    // Never let the smoothed camera sink into a dune
+    const heading = fwd.lengthSq() > 0.01 ? Math.atan2(fwd.x, fwd.z) : this.chaseYaw;
+    // Longer and taller vehicles (vans, trucks, the bus) are framed from further back and higher up
+    const d = vehicle.def, size = d ? Math.max(1, Math.min(2.3, (d.zFront - d.zRear) / 5.2, d.height / 1.6)) : 1;
+    const speed = Math.abs(vehicle.speed || 0);
+    const dist = 7.6 * zoom * size * (1 + Math.min(0.1, speed * 0.0025));
+    const height = 2.9 * (0.55 + 0.45 * zoom) * Math.sqrt(size) + Math.max(-1, Math.min(2.5, look.pitch * 3));
+    const fresh = !this.chaseReady;
+    if (fresh) { this.chaseYaw = heading; this.chaseY = pos.y; this.chaseReady = true; }
+    else {
+      const dh = Math.atan2(Math.sin(heading - this.chaseYaw), Math.cos(heading - this.chaseYaw));
+      // Swing faster when the heading runs away (a spin) so the vehicle never leaves the frame
+      this.chaseYaw += dh * (1 - Math.exp(-dt * (3.2 + Math.abs(dh) * 4)));
+      this.chaseY += (pos.y - this.chaseY) * (1 - Math.exp(-dt * 7));
+    }
+    const yaw = this.chaseYaw + look.yaw, sx = Math.sin(yaw), sz = Math.cos(yaw);
+    tmp.set(pos.x - sx * dist, this.chaseY + height, pos.z - sz * dist);
+    tmp.y = Math.max(tmp.y, heightAt(tmp.x, tmp.z) + 0.9);
+    // Never let the camera sink into a dune (eased up rather than popped)
+    if (fresh || Math.abs(this.chasePos.y - tmp.y) > 6) this.chasePos.copy(tmp);
+    else { this.chasePos.x = tmp.x; this.chasePos.z = tmp.z; this.chasePos.y += (tmp.y - this.chasePos.y) * (1 - Math.exp(-dt * 12)); }
     this.chasePos.y = Math.max(this.chasePos.y, heightAt(this.chasePos.x, this.chasePos.z) + 0.6);
     cam.position.copy(this.chasePos);
-    tmp2.copy(vehicle.pos).addScaledVector(fwd, 3.5);
-    tmp2.y += 1.1;
+    tmp2.set(pos.x + sx * 3.5 * size, this.chaseY + 1.1 * Math.sqrt(size), pos.z + sz * 3.5 * size);
     cam.up.set(0, 1, 0);
     aim(cam, tmp2);
   }

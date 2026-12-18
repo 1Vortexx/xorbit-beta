@@ -31,11 +31,105 @@ export function strideAngle(speed) { return Math.min(0.74, Math.asin(Math.min(0.
 //   mode: "stand" | "sit" | "down",
 //   speed (m/s over the ground), phase (gait, rad), t (seconds, for idle motion), seed (0..1 personal offset),
 //   sit: 0..1 blend from standing to sitting (enter / exit transitions), recline (rad, seated back angle),
+//   chair: bool (a chair at a desk rather than a car seat: thighs level, feet on the floor),
+//   act: seated activity at a desk – "write" | "read" | "listen" (chin on hand) | "chat" (turned by `turn` rad) | "lean" | "raise",
+//   lean: bool (leaning in at a car window: bent at the hips, a forearm along the roof, a hand on the door),
+//   atMic: bool (slight forward lean and a hand on a desktop intercom),
 //   talk: bool, hitch: 0 | 1 (right arm) | -1 (left arm), signal: bool (raised "stop" hand),
 //   threat: bool, armed: bool, strike: -1 | 0..1 (progress of a swing; impact at STRIKE_HIT),
+//   work: "hood" (bent over an engine bay, both hands busy in it) | "pour" (a jug held in both hands, tipped into a
+//     filler) | "crouch" (down on the heels at a wheel, working at hub height) | "carry" (something heavy held in
+//     front in both hands) | "reach" (leaning into a truck bed to lift something out)
 //   lookYaw, lookPitch (rad, relative to the body; already limited by the caller)
 // }
 export const STRIKE_TIME = 0.62, STRIKE_HIT = 0.5;   // seconds for one swing; fraction at which it lands
+
+// Things people do sitting at a desk. Blended by k (the sit amount), upper body only.
+function desk(out, act, t, seed, turn, k) {
+  const set = (j, v) => { out[j] = out[j] * (1 - k) + v * k; };
+  const rest = () => { set(J.armLRx, -0.8); set(J.armRRx, -0.8); set(J.elbL, -1.05); set(J.elbR, -1.05); set(J.armLRy, 0.45); set(J.armRRy, -0.45); set(J.armLRz, 0.06); set(J.armRRz, -0.06); };
+  // every so often someone bent over their work looks up at the board for a moment
+  const up = smooth(0.82, 0.95, Math.sin(t * 0.21 + seed * 3));
+  switch (act) {
+    case "write": {
+      rest();
+      const sc = Math.sin(t * 8.5 + seed) * (1 - up), line = Math.sin(t * 0.9 + seed);
+      set(J.spineRx, 0.3 - 0.18 * up); set(J.headRx, 0.5 - 0.42 * up); set(J.headRy, -0.08 + 0.04 * line);
+      set(J.armRRx, -0.85 + 0.04 * line); set(J.elbR, -1.1 + 0.05 * sc); set(J.armRRz, -0.08 + 0.03 * sc); set(J.handRRx, 0.35 + 0.08 * sc);
+      break;
+    }
+    case "read": {
+      rest();
+      const page = smooth(0.94, 1, Math.sin(t * 0.33 + seed));
+      set(J.spineRx, 0.22); set(J.headRx, 0.42 - 0.3 * up); set(J.headRy, 0.12 * Math.sin(t * 0.5 + seed));
+      set(J.armRRz, -0.06 - 0.35 * page); set(J.armRRy, -0.45 + 0.6 * page);
+      break;
+    }
+    case "listen":
+      rest();
+      set(J.armLRx, -0.95); set(J.elbL, -2.25); set(J.armLRy, 0.75); set(J.armLRz, -0.05); set(J.handLRx, -0.3);
+      set(J.spineRx, 0.22); set(J.spineRz, 0.06); set(J.headRx, 0.08 + 0.03 * Math.sin(t * 0.4 + seed));
+      break;
+    case "chat":
+      rest();
+      set(J.spineRx, 0.08); set(J.spineRy, turn * 0.45); set(J.hipsRy, turn * 0.15); set(J.headRy, turn * 0.6 + 0.08 * Math.sin(t * 0.7 + seed));
+      set(J.armLRx, turn > 0 ? -0.3 : -0.8); set(J.armRRx, turn < 0 ? -0.3 : -0.8);
+      break;
+    case "lean":
+      set(J.hipsRx, -0.2); set(J.spineRx, -0.22);
+      set(J.armLRx, -0.55); set(J.armRRx, -0.6); set(J.elbL, -1.9); set(J.elbR, -1.85); set(J.armLRz, -0.15); set(J.armRRz, 0.15); set(J.armLRy, 0.5); set(J.armRRy, -0.5);
+      set(J.headRx, 0.05 + 0.05 * Math.sin(t * 0.3 + seed));
+      break;
+    case "raise":
+      rest();
+      set(J.armRRx, -2.75 + 0.05 * Math.sin(t * 1.7 + seed)); set(J.armRRz, -0.1); set(J.armRRy, 0); set(J.elbR, -0.3); set(J.handRRx, -0.2);
+      set(J.spineRx, 0.02); set(J.headRx, -0.08);
+      break;
+  }
+}
+
+// Working on a vehicle (standing only). Arms are set outright; the legs and hips blend over the stance.
+function work(out, kind, t, seed, move) {
+  const k = 1 - move;
+  const busy = Math.sin(t * 3.1 + seed), fine = Math.sin(t * 7.3 + seed * 2), shift = Math.sin(t * 0.45 + seed);
+  switch (kind) {
+    case "hood": {                       // bent over the engine bay: hips back, chest over the fender, hands down in it
+      out[J.hipsRx] += 0.62 * k; out[J.spineRx] += (0.58 + 0.04 * shift) * k; out[J.headRx] -= 0.42 * k;
+      out[J.kneeL] += 0.12 * k; out[J.kneeR] += 0.06 * k; out[J.legLRx] -= 0.12 * k;
+      out[J.armRRx] = -1.25 + 0.12 * busy; out[J.elbR] = -0.75 + 0.18 * fine; out[J.armRRz] = -0.1; out[J.handRRx] = 0.35 + 0.15 * fine;
+      out[J.armLRx] = -1.1 - 0.08 * busy; out[J.elbL] = -0.6; out[J.armLRz] = 0.14; out[J.handLRx] = 0.2;
+      break;
+    }
+    case "pour": {                       // a jug in both hands at chest height, tipped over the filler, a slight bend
+      const tip = 0.5 + 0.08 * Math.sin(t * 0.8 + seed);
+      out[J.hipsRx] += 0.2 * k; out[J.spineRx] += 0.24 * k; out[J.headRx] += 0.25 * k;
+      out[J.armRRx] = -0.95; out[J.elbR] = -1.0 - 0.1 * tip; out[J.armRRz] = 0.12; out[J.armRRy] = -0.3; out[J.handRRx] = 0.3 + tip;
+      out[J.armLRx] = -1.05; out[J.elbL] = -0.75; out[J.armLRz] = -0.08; out[J.armLRy] = 0.3; out[J.handLRx] = 0.1;
+      break;
+    }
+    case "crouch": {                     // down on the heels at a wheel: thighs forward, shins folded, working at hub height
+      out[J.hipsY] += -0.5 * k; out[J.legLRx] = -1.75 * k + out[J.legLRx] * move; out[J.legRRx] = -1.45 * k + out[J.legRRx] * move;
+      out[J.kneeL] = 2.25 * k + out[J.kneeL] * move; out[J.kneeR] = 1.85 * k + out[J.kneeR] * move;
+      out[J.footL] = -0.45 * k; out[J.footR] = -0.35 * k; out[J.legLRz] += 0.12 * k; out[J.legRRz] -= 0.16 * k;
+      out[J.spineRx] += 0.38 * k; out[J.headRx] += 0.1 * k;
+      out[J.armRRx] = -1.15 + 0.2 * busy; out[J.elbR] = -0.55 + 0.2 * fine; out[J.handRRx] = 0.2;
+      out[J.armLRx] = -1.0; out[J.elbL] = -0.45; out[J.armLRz] = 0.1;
+      break;
+    }
+    case "carry": {                      // something heavy in front, both hands under it, leaning back against it
+      out[J.spineRx] -= 0.1; out[J.headRx] += 0.08;
+      out[J.armRRx] = -0.55; out[J.elbR] = -1.35; out[J.armRRz] = 0.16; out[J.armRRy] = -0.5; out[J.handRRx] = 0.15;
+      out[J.armLRx] = -0.55; out[J.elbL] = -1.35; out[J.armLRz] = -0.16; out[J.armLRy] = 0.5; out[J.handLRx] = 0.15;
+      break;
+    }
+    case "reach": {                      // leaning into a truck bed, arms down over the side to lift something
+      out[J.hipsRx] += 0.5 * k; out[J.spineRx] += 0.55 * k; out[J.headRx] -= 0.35 * k;
+      out[J.armRRx] = -1.4 + 0.05 * busy; out[J.elbR] = -0.3; out[J.armRRz] = -0.05;
+      out[J.armLRx] = -1.4 - 0.05 * busy; out[J.elbL] = -0.3; out[J.armLRz] = 0.05;
+      break;
+    }
+  }
+}
 
 export function poseFor(out, s) {
   for (let i = 0; i < J.N; i++) out[i] = 0;
@@ -98,6 +192,8 @@ export function poseFor(out, s) {
     set(J.armLRz, 0.12); set(J.armRRz, -0.12);
     set(J.headRx, rec * 0.8);
     if (s.armed) set(J.handRRx, 0.2);
+    if (s.chair) { set(J.legLRx, -1.45); set(J.legRRx, -1.45); set(J.kneeL, 1.42); set(J.kneeR, 1.42); set(J.footL, 0.03); set(J.footR, 0.03); set(J.legLRz, 0.08); set(J.legRRz, -0.08); }
+    if (s.act) desk(out, s.act, t, seed, s.turn || 0, k);
   }
 
   // ── gestures (upper body only, so they work standing, walking and seated)
@@ -110,11 +206,46 @@ export function poseFor(out, s) {
     out[R ? J.handRRx : J.handLRx] = 0;
   }
   if (s.talk) {
-    const g1 = Math.sin(t * 3.1 + seed), g2 = Math.sin(t * 2.3 + seed + 1.3);
-    out[J.armRRx] = -0.3 - 0.08 * g2; out[J.elbR] = -1.25 - 0.3 * g1; out[J.armRRz] = -0.18; out[J.armRRy] = -0.5;
-    if (!s.hitch) { out[J.armLRx] = -0.15; out[J.elbL] = -0.7 - 0.22 * g2; }
-    out[J.headRx] += 0.05 * Math.sin(t * 2.7 + seed);
-    out[J.spineRy] += 0.05 * g2;
+    const age = s.speechAge ?? t;
+    const beat = Math.sin(age * 3.6 + seed);
+    const accent = smooth(.05, .95, beat);
+    const style = s.gesture ?? 0;
+    const gesture = (left, strength) => {
+      const arm = left ? J.armLRx : J.armRRx;
+      const elbow = left ? J.elbL : J.elbR;
+      const side = left ? 1 : -1;
+      const weight = strength * (.35 + accent * .65) * (1 - move * .35);
+      out[arm] += (-.57 - out[arm]) * weight;
+      out[elbow] += (-1.35 - out[elbow]) * weight;
+      out[left ? J.armLRz : J.armRRz] += side * .22 * weight;
+      out[left ? J.armLRy : J.armRRy] += side * (.18 + accent * .32) * weight;
+      out[left ? J.handLRx : J.handRRx] += (.18 - accent * .42) * weight;
+    };
+    if (style !== 1) gesture(false, style === 2 ? .65 : 1);
+    if (style !== 0 && !s.hitch) gesture(true, style === 2 ? .73 : 1);
+    out[J.headRx] += .045 * Math.sin(age * 2.7 + seed);
+    out[J.spineRy] += (style === 1 ? -.09 : .09) * accent;
+    out[J.spineRx] += .04 * accent;
+  }
+  out[J.headRx] += s.nod || 0;
+  if (s.lean && sit < 0.5) {
+    const b = Math.sin(t * 0.6 + seed) * 0.03;
+    out[J.hipsRx] += 0.42; out[J.spineRx] += 0.46 + b; out[J.headRx] -= 0.5;
+    out[J.kneeL] += 0.08; out[J.kneeR] += 0.04; out[J.legRRx] -= 0.06;
+    out[J.armRRx] = -1.95; out[J.armRRz] = -0.32; out[J.armRRy] = -0.4; out[J.elbR] = -1.15; out[J.handRRx] = 0.2;   // forearm on the roof
+    out[J.armLRx] = -0.75 + b; out[J.armLRz] = 0.12; out[J.elbL] = -0.55;                                              // hand on the door
+  }
+  if (s.work && sit < 0.5) work(out, s.work, t, seed, move);
+  if (s.atMic) {
+    out[J.hipsRx] += .065; out[J.spineRx] += .22; out[J.headRx] += .12;
+    out[J.armRRx] = -.74; out[J.armRRz] = -.12; out[J.armRRy] = -.12;
+    out[J.elbR] = -.54; out[J.handRRx] = .14;
+    out[J.armLRx] *= .35; out[J.elbL] *= .35;
+  }
+  if (s.point) {
+    out[J.armRRx] = -1.3;
+    out[J.elbR] = -.3;
+    out[J.armRRy] = -.25;
   }
   if (s.signal) {                                 // flat hand raised: "stop"
     out[J.armRRx] = -2.55 + 0.04 * Math.sin(t * 1.3); out[J.armRRz] = -0.22; out[J.elbR] = -0.22; out[J.armRRy] = 0;

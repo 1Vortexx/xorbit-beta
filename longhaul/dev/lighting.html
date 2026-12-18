@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Long Haul lighting prototype</title>
+  <link rel="icon" href="data:,">
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; color: #f4eee2; background: #171a1c; font: 14px/1.45 system-ui, sans-serif; }
+    #game { display: block; width: 100vw; height: 100dvh; }
+    #controls { position: fixed; top: 12px; left: 12px; max-width: calc(100% - 24px);
+      background: #171a1cee; border: 1px solid #696a63; border-radius: 6px; padding: 12px; }
+    h1 { font-size: 17px; margin: 0 0 8px; }
+    .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
+    button { color: inherit; font: inherit; background: #2a3032; border: 1px solid #81847a;
+      padding: 5px 9px; border-radius: 4px; }
+    button[aria-pressed="true"] { color: #21190e; background: #f2c480; border-color: #f2c480; }
+    p { margin: 5px 0 0; }
+    #status { font-variant-numeric: tabular-nums; color: #ead0a9; }
+    #metrics { color: #e2ddd4; font-variant-numeric: tabular-nums; }
+  </style>
+  <script type="importmap">
+    {"imports":{"three":"../vendor/three/three.module.js","three/addons/":"../vendor/three/addons/"}}
+  </script>
+</head>
+<body>
+  <canvas id="game" aria-label="Long Haul driving view"></canvas>
+  <section id="controls" aria-labelledby="title">
+    <h1 id="title">Long Haul lighting prototype</h1>
+    <div class="row" aria-label="Driving scenes" role="group">
+      <button data-preset="sun" type="button" disabled>Sun shafts</button>
+      <button data-preset="fog" type="button" disabled>Night fog</button>
+      <button data-preset="rain" type="button" disabled>Rain and wet road</button>
+    </div>
+    <div class="row" aria-label="View and lighting" role="group">
+      <button id="volume" aria-pressed="true" type="button" disabled>Volumetrics</button>
+      <button id="wet" aria-pressed="true" type="button" disabled>Wet surface</button>
+      <button id="lights" aria-pressed="false" type="button" disabled>Headlights</button>
+      <button id="camera" type="button" disabled>Cab view</button>
+      <button id="cruise" aria-pressed="false" type="button" disabled>Cruise</button>
+    </div>
+    <p>W / S accelerate or brake · A / D steer · Space handbrake · R reset</p>
+    <p id="status" role="status">Loading terrain and pickup…</p>
+    <p id="metrics"></p>
+  </section>
+  <script type="module" src="./lighting.js"></script>
+</body>
+</html>

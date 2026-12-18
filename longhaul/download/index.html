@@ -17,10 +17,13 @@
 pre{overflow-x:auto;padding:16px;background:#080a08;border:1px solid var(--line);border-radius:4px}code{font-family:ui-monospace,monospace;font-size:.9em}
 details[id^="install-"]{scroll-margin-top:24px}details:focus-within{border-color:var(--amber)}
 .studio{display:block;flex-shrink:0}.studio img{display:block;width:clamp(140px,24vw,240px);height:auto}@media(max-width:400px){nav{gap:16px}.browser{font-size:.78rem}}
+.presence{display:grid;grid-template-columns:1.05fr .95fr;gap:56px;align-items:center;padding-block:64px;border-bottom:1px solid var(--line);scroll-margin-top:24px}.presence .lead{max-width:520px}.presence ol{margin:26px 0 0;padding:0;list-style:none;counter-reset:step;display:grid;gap:14px}.presence li{counter-increment:step;display:grid;grid-template-columns:34px 1fr;gap:12px;color:var(--muted);font-size:.95rem}.presence li:before{content:counter(step);display:grid;place-items:center;width:28px;height:28px;border:1px solid #867448;border-radius:50%;color:var(--amber);font:600 .9rem Barlow,sans-serif}.presence li b{color:var(--cream);font-weight:600}.presence .fine{color:var(--muted);font-size:.82rem;margin-top:22px;max-width:520px}
+.status-stack{display:grid;gap:14px}.status{background:#1c1d16;border:1px solid var(--line);border-radius:6px;padding:16px 18px}.status-label{font:600 .72rem Barlow,sans-serif;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin:0 0 12px}.status-row{display:grid;grid-template-columns:76px 1fr;gap:14px;align-items:center}.status-art{position:relative;width:76px;height:76px}.status-art img{width:76px;height:76px;border-radius:8px;display:block;background:#0f0c09}.status-art span{position:absolute;right:-5px;bottom:-5px;width:26px;height:26px;border-radius:50%;background:#2a2b22;border:3px solid #1c1d16;display:grid;place-items:center;font-size:.8rem}.status-name{font-weight:600;margin:0}.status-line{margin:0;color:var(--muted);font-size:.9rem;line-height:1.45}.status-time{margin:0;color:#8fc77a;font-size:.82rem}.status-btn{display:block;margin-top:14px;text-align:center;padding:8px;border-radius:4px;background:#2a2b22;font-size:.9rem;font-weight:500}.status.quiet{opacity:.78}
+@media(max-width:860px){.presence{grid-template-columns:1fr;gap:36px}}
 </style>
 </head>
 <body>
-<nav aria-label="Main navigation"><a class="studio" href="https://studios.xorbit.org"><img src="./xorbit-studios-logo.png" alt="X-ORBIT Studios" width="2172" height="724"></a><a class="browser" href="https://xorbit.org/longhaul/">Play in your browser ↗</a></nav>
+<nav aria-label="Main navigation"><a class="studio" href="https://tophatinteractive.co/"><img src="../assets/branding/tophat-interactive.png" alt="TopHat Interactive" width="1200" height="328"></a><a class="browser" href="../">Play in your browser ↗</a></nav>
 <section class="hero"><main>
 <div class="eyebrow">Desert road-trip survival</div>
 <img class="logo" src="../assets/branding/long-haul-logo.png" width="2172" height="724" alt="Long Haul">
@@ -31,23 +34,60 @@ details[id^="install-"]{scroll-margin-top:24px}details:focus-within{border-color
 </main></section>
 <main>
 <section class="downloads" id="downloads" aria-labelledby="download-title">
-<div class="section-head"><h2 id="download-title">Choose your ride.</h2><span class="version">Desktop edition · Version 1.0.0</span></div>
+<div class="section-head"><h2 id="download-title">Choose your ride.</h2><span class="version">Desktop edition · Version 1.2.3</span></div>
 <article class="card" id="chromebook-download" hidden style="margin-bottom:16px">
 <h3 class="platform">Chromebook</h3><p class="arch">Install Long Haul as a web app on ChromeOS.</p>
-<a class="primary" href="https://xorbit.org/longhaul/?install=1" target="_blank" rel="noopener">Install on Chromebook ↗</a>
+<a class="primary" href="../?install=1" target="_blank" rel="noopener">Install on Chromebook ↗</a>
 <p class="size">Opens Long Haul, where Chrome will ask you to confirm installation. Internet required.</p>
 </article>
 <div class="grid">
-<article class="card"><h3 class="platform">Windows</h3><p class="arch">64-bit Intel & AMD PCs</p><a class="primary" href="https://github.com/1Vortexx/xorbit-beta/releases/download/long-haul-desktop-v1.0.0/Long-Haul-1.0.0-Windows-x64.exe" data-install="windows" target="_blank" rel="noopener" download>Download for Windows ↓</a><p class="size">EXE installer · <span data-size="win">117 MB</span></p></article>
-<article class="card"><h3 class="platform">Mac · Apple Silicon</h3><p class="arch">Macs with an Apple M-series chip</p><a class="primary" href="https://github.com/1Vortexx/xorbit-beta/releases/download/long-haul-desktop-v1.0.0/Long-Haul-1.0.0-Mac-Apple-Silicon.dmg" data-install="mac" target="_blank" rel="noopener" download>Download for Apple Silicon ↓</a><p class="size">DMG installer · <span data-size="arm">118 MB</span></p></article>
-<article class="card"><h3 class="platform">Mac · Intel</h3><p class="arch">Macs with an Intel processor</p><a class="primary" href="https://github.com/1Vortexx/xorbit-beta/releases/download/long-haul-desktop-v1.0.0/Long-Haul-1.0.0-Mac-Intel.dmg" data-install="mac" target="_blank" rel="noopener" download>Download for Intel ↓</a><p class="size">DMG installer · <span data-size="intel">121 MB</span></p></article>
+<article class="card"><h3 class="platform">Windows</h3><p class="arch">64-bit Intel & AMD PCs</p><a class="primary" href="https://github.com/1Vortexx/xorbit-beta/releases/download/long-haul-desktop-v1.2.3/Long-Haul-1.2.3-Windows-x64.exe" data-install="windows" target="_blank" rel="noopener" download>Download for Windows ↓</a><p class="size">EXE installer · <span data-size="win">118 MB</span></p></article>
+<article class="card"><h3 class="platform">Mac · Apple Silicon</h3><p class="arch">Macs with an Apple M-series chip</p><a class="primary" href="https://github.com/1Vortexx/xorbit-beta/releases/download/long-haul-desktop-v1.2.3/Long-Haul-1.2.3-Mac-Apple-Silicon.dmg" data-install="mac" target="_blank" rel="noopener" download>Download for Apple Silicon ↓</a><p class="size">DMG installer · <span data-size="arm">119 MB</span></p></article>
+<article class="card"><h3 class="platform">Mac · Intel</h3><p class="arch">Macs with an Intel processor</p><a class="primary" href="https://github.com/1Vortexx/xorbit-beta/releases/download/long-haul-desktop-v1.2.3/Long-Haul-1.2.3-Mac-Intel.dmg" data-install="mac" target="_blank" rel="noopener" download>Download for Intel ↓</a><p class="size">DMG installer · <span data-size="intel">123 MB</span></p></article>
 </div>
-<a class="checksum" href="https://github.com/1Vortexx/xorbit-beta/releases/download/long-haul-desktop-v1.0.0/SHA256SUMS.txt">Download SHA-256 checksums</a>
+<a class="checksum" href="https://github.com/1Vortexx/xorbit-beta/releases/download/long-haul-desktop-v1.2.3/SHA256SUMS.txt">Download SHA-256 checksums</a>
 </section>
 <section class="features" aria-label="Game features">
 <div><h3>A truck worth keeping.</h3><p>Manage fuel, oil and coolant. Repair worn parts and get your pickup back on the road.</p></div>
 <div><h3>Company on the highway.</h3><p>Meet hitchhikers, negotiate roadblocks and find out who you can trust.</p></div>
-<div><h3>Bring Discord along.</h3><p>Built-in Rich Presence shows your time on the road and lets friends find Long Haul.</p></div>
+<div><h3>Bring Discord along.</h3><p>The desktop app shows your trip on your Discord profile: where you are, how far you’ve come and your convoy. <a href="#discord">How it works</a></p></div>
+</section>
+<section class="presence" id="discord" aria-labelledby="discord-title">
+<div>
+<div class="eyebrow">Desktop app · Discord</div>
+<h2 id="discord-title">Your road trip, on your Discord profile.</h2>
+<p class="lead">Play in the desktop app and your Discord status follows along: where you are, where you’re headed, how far you’ve come and who’s riding with you. Friends see it next to your name and can jump in with Play Long Haul.</p>
+<ol>
+<li><span><b>Install the desktop app</b> for Windows or Mac (above). Status only works in the app, not in a browser tab.</span></li>
+<li><span><b>Open Discord on the same computer.</b> In Discord, open User Settings → Activity Privacy and turn on <b>Share your detected activities with others</b>.</span></li>
+<li><span><b>Sign in to Long Haul.</b> The plain “On the road in Long Haul” status appears as soon as the app opens. Once you’re signed in, it switches to your live trip and keeps itself up to date.</span></li>
+</ol>
+<p class="fine">What’s shared: the place you’re at or the next one up the road, the region, day, distance, vehicle, game mode and convoy size. Never your username, email or account. Close the app, or turn activity sharing off in Discord, and the status goes away.</p>
+</div>
+<div class="status-stack" aria-label="Examples of the Discord status">
+<div class="status">
+<p class="status-label">On the road</p>
+<div class="status-row">
+<div class="status-art"><img src="../assets/branding/long-haul-icon.png" alt="" width="76" height="76"><span aria-hidden="true">⛟</span></div>
+<div><p class="status-name">Long Haul</p><p class="status-line">Heading for Drywell · 38.2 km</p><p class="status-line">Convoy · Day 3 · 214.6 km · Driving the Brazos</p><p class="status-line">In a convoy (3 of 6)</p><p class="status-time">01:12:44 elapsed</p></div>
+</div>
+<span class="status-btn" aria-hidden="true">Play Long Haul</span>
+</div>
+<div class="status quiet">
+<p class="status-label">Stopped for fuel</p>
+<div class="status-row">
+<div class="status-art"><img src="../assets/branding/long-haul-icon.png" alt="" width="76" height="76"></div>
+<div><p class="status-name">Long Haul</p><p class="status-line">At the fuel stop (paused)</p><p class="status-line">Singleplayer · Day 1 · 46.0 km · Parked</p><p class="status-time">00:18:05 elapsed</p></div>
+</div>
+</div>
+<div class="status quiet">
+<p class="status-label">In the menus</p>
+<div class="status-row">
+<div class="status-art"><img src="../assets/branding/long-haul-icon.png" alt="" width="76" height="76"></div>
+<div><p class="status-name">Long Haul</p><p class="status-line">In the main menu</p><p class="status-line">Getting ready for the road</p><p class="status-time">00:02:31 elapsed</p></div>
+</div>
+</div>
+</div>
 </section>
 <section class="help" aria-label="Installation help">
 <h2>Before you head out.</h2>
@@ -62,11 +102,11 @@ details[id^="install-"]{scroll-margin-top:24px}details:focus-within{border-color
 <p>Download and run the Windows EXE. If Microsoft Defender SmartScreen shows “Windows protected your PC,” choose More info, then Run anyway only if you trust this download. Follow the installer and launch Long Haul from the Start menu.</p>
 <p>If Windows marks the downloaded installer as blocked, right-click the EXE → Properties → General. If an Unblock checkbox appears, select it, choose Apply, then run the installer again. If your organization blocks installation or no Run anyway option is available, contact its administrator. Keep antivirus protection enabled.</p>
 </details>
-<details><summary>Do I need an internet connection?</summary><p>Yes. The desktop app loads the live game at xorbit.org/longhaul. It needs an internet connection to play.</p></details>
-<details><summary>How does Discord Rich Presence work?</summary><p>Open the Discord desktop app and enable activity sharing. Long Haul connects automatically while it is open and displays an elapsed timer and a Play Long Haul button.</p></details>
+<details><summary>Do I need an internet connection?</summary><p>Yes. The desktop app loads the live game at longhaul.tophatinteractive.co. It needs an internet connection to play.</p></details>
+<details><summary>My Discord status isn’t showing</summary><p>Check that the Discord app (not Discord in a browser) is open on the same computer, that activity sharing is on (User Settings → Activity Privacy), and that you’re playing in the Long Haul desktop app. The live trip details appear once you’re signed in; until then Discord shows “On the road in Long Haul”. If Discord was opened after Long Haul, give it about 15 seconds to connect. <a href="#discord">More about Discord status</a></p></details>
 </section>
 </main>
-<footer><span>Long Haul · X-ORBIT Game Studios</span><a href="https://xorbit.org/longhaul/">Play online ↗</a></footer>
+<footer><span>Long Haul · TopHat Interactive</span><a href="../">Play online ↗</a></footer>
 <script>
 const chromeOS = /CrOS/.test(navigator.userAgent) || navigator.userAgentData?.platform === 'Chrome OS';
 document.getElementById('chromebook-download').hidden = !chromeOS;

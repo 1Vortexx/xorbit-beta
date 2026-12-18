@@ -1,0 +1,17 @@
+# Cloudflare Pages response headers (longhaul.tophatinteractive.co).
+# Pages joins the values when several rules set the same header, so Cache-Control is only set in rules that
+# never overlap. Code (js/, css/, index.html, sw.js) keeps Pages' default of "revalidate every load", which is what
+# keeps players on the newest build straight after a deploy, because the file names don't change between releases.
+# (The account page is its own site now: account/_headers.)
+
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+
+# Big media that rarely changes: reuse for a day, then refresh in the background.
+/textures/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+/audio/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+/vendor/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800

@@ -4,11 +4,12 @@ import { on, emit } from "../core/bus.js";
 import { ws } from "../core/worldstate.js";
 import { Vehicle } from "./vehicle.js";
 import { VEHICLES, PAINTS, WHEEL_SLOTS } from "./defs.js";
-import { setGround, mulberry } from "./ground.js";
+import { ground, setGround, mulberry } from "./ground.js";
 import { makeComponent } from "./components.js";
 import { prepareMaterials, paintMaterial, loadSkins, materialsReady, disposeMaterials } from "./materials.js";
 import { buildVisual } from "./models.js";
 import { registerTargets, unregisterTargets } from "./interact.js";
+import { stepDebris, clearDebris } from "./debris.js";
 
 export { Vehicle } from "./vehicle.js";
 export { VEHICLES, VEHICLE_TYPES, PAINTS } from "./defs.js";
@@ -37,7 +38,7 @@ export async function prepare(report = () => {}) {
   await tick();
   report(0.6, "Vehicles: paint");
   paintMaterial(STARTER_PAINT, 0.6);
-  await loadSkins();
+  loadSkins().catch(error => window.longHaulLoadWarning?.("Vehicle skins could not load. Using plain paint.", error));
   await tick();
   report(1, "Vehicles ready");
 }
@@ -45,13 +46,44 @@ export async function prepare(report = () => {}) {
 const STARTER_PAINT = 0x4f8f8c;
 const POOP_PAINT = 0xa5382a;         // plain-paint fallback if the Poopmobile photo skin fails to load
 const POOP_CHANCE = 1 / 1000;        // the starter is The Poopmobile instead of the Brazos
+// Free roam starts you in a random vehicle (startJourney in main.js): anything but the heavies (box truck, water truck,
+// school bus, semi) and the rare ones that should stay a surprise (the Meridian is a find, the Poopmobile its own roll).
+export const STARTER_POOL = Object.keys(VEHICLES).filter(t => VEHICLES[t].cls !== "heavy" && !["meridian", "poopmobile"].includes(t));
+// The same journey seed always gives the same vehicle (a typed seed included)
+export function freeRoamStarter(seed) {
+  return STARTER_POOL[(mulberry((seed ^ 0x57a27e5) >>> 0)() * STARTER_POOL.length) | 0];
+}
 export const MERIDIAN_CHANCE = 1 / 500;   // a parked car is the Meridian instead (decided by its seed, same for everyone)
 const MERIDIAN_PAINT = 0x0b0c0e;
 
-// What a parked car with this seed turns out to be: the Meridian one time in 500
+// What turns up where. World spawns ask for a "sedan" (some car), a "pickup" (some working vehicle) or "heavy"; the
+// spawn's seed picks the model from the pool, so every player (and every convoy member) sees the same one.
+// [type, weight]
+export const POOLS = {
+  sedan: [["sedan", 30], ["wagon", 14], ["hatch", 16], ["fullsize", 14], ["coupe", 8], ["estate", 8]],
+  pickup: [["pickup", 26], ["crewcab", 9], ["minitruck", 14], ["pickup4x4", 9], ["suv", 9], ["scout", 8], ["van", 10], ["vanwindow", 5], ["flatbed", 6], ["towtruck", 2]],
+  heavy: [["boxtruck", 4], ["semi", 4], ["watertruck", 2], ["flatbed", 2], ["bus", 1]],
+  // Parked at a house: anything that fits a driveway
+  driveway: [["sedan", 18], ["wagon", 10], ["hatch", 9], ["fullsize", 9], ["coupe", 4], ["estate", 6], ["pickup", 12], ["minitruck", 6], ["suv", 5], ["scout", 3], ["van", 4], ["vanwindow", 3]],
+  // Circling the town streets (the corners are tight: nothing longer than a short-bed pickup)
+  townCar: [["sedan", 5], ["wagon", 2], ["hatch", 3]],
+  townTruck: [["pickup", 4], ["minitruck", 3], ["scout", 1]],
+  // Moving traffic on the highway: mostly cars and pickups, now and then a truck, a van or the bus
+  traffic: [["sedan", 14], ["wagon", 6], ["hatch", 7], ["fullsize", 7], ["coupe", 3], ["estate", 3], ["taxi", 1], ["pickup", 9], ["minitruck", 5],
+    ["crewcab", 3], ["suv", 4], ["scout", 2], ["van", 4], ["vanwindow", 2], ["boxtruck", 3], ["semi", 4], ["watertruck", 1], ["flatbed", 2], ["bus", 1], ["escort", 1]],
+};
+export function pickFrom(pool, u) {
+  const list = POOLS[pool] || [[pool, 1]];
+  let total = 0; for (const [, w] of list) total += w;
+  let x = u * total;
+  for (const [t, w] of list) { if ((x -= w) < 0) return t; }
+  return list[list.length - 1][0];
+}
+// What a parked vehicle with this seed turns out to be: the Meridian one time in 500, otherwise a model from its pool
 export function parkedType(type, seed) {
-  if (type !== "sedan" && type !== "pickup") return type;
-  return mulberry((seed ^ 0x4d455249) >>> 0)() < MERIDIAN_CHANCE ? "meridian" : type;
+  if (!POOLS[type] || type === "traffic") return type;
+  if ((type === "sedan" || type === "pickup") && mulberry((seed ^ 0x4d455249) >>> 0)() < MERIDIAN_CHANCE) return "meridian";
+  return pickFrom(type, mulberry((seed ^ 0x504f4f4c) >>> 0)());
 }
 // Showroom condition: every part new, all fluids full, nothing missing
 export function pristineVehicle(v) {
@@ -71,7 +103,8 @@ export function pristineVehicle(v) {
 export function seedVehicle(v, seed) {
   const R = mulberry(seed >>> 0), d = v.def;
   v.paint = PAINTS[(R() * PAINTS.length) | 0][1];
-  v.wearLook = 0.35 + 0.65 * R();
+  if (d.paint !== undefined) v.paint = d.paint;              // liveried vehicles keep their colours
+  v.wearLook = (d.kept ? 0.1 : 0.35) + (d.kept ? 0.4 : 0.65) * R();
   const s = v.slots;
   s.engine.cond = 25 + R() * 50; s.battery.cond = 35 + R() * 45; s.battery.charge = R() * 70; s.radiator.cond = 30 + R() * 55;
   for (const k of WHEEL_SLOTS) s[k].cond = 20 + R() * 55;
@@ -142,11 +175,13 @@ export class Vehicles {
   _fromRecord(rec) {
     const v = new Vehicle({ id: rec.id, type: rec.type, seed: rec.seed, paint: rec.paint, wearLook: rec.wearLook });
     v.restore(rec);
+    // A pre-canyon save may contain a parked vehicle below the newly raised road.
+    if (v.pos.y < ground.heightAt(v.pos.x, v.pos.z) - 0.5) v.recover();
     v._spawn = null; v.dirty = true;
     return this._add(v);
   }
   _fromSeed(spawn) {
-    const type = parkedType(VEHICLES[spawn.type] ? spawn.type : "sedan", spawn.seed >>> 0);
+    const type = parkedType(VEHICLES[spawn.type] || POOLS[spawn.type] ? spawn.type : "sedan", spawn.seed >>> 0);
     const v = new Vehicle({ id: spawn.id, type, seed: spawn.seed });
     if (v.def.pristine) pristineVehicle(v); else seedVehicle(v, spawn.seed);
     v.place(spawn.pos[0], spawn.pos[2], spawn.yaw || 0);
@@ -157,13 +192,18 @@ export class Vehicles {
 
   // Worn but usable pickup, id "starter" – one journey seed in a thousand gets The Poopmobile instead. Uses the saved
   // record when there is one.
-  spawnStarter(spawn = { x: 0, z: 0, yaw: 0 }, seed = 0) {
+  // type: the vehicle to start in (default the Brazos pickup; free roam passes freeRoamStarter(seed))
+  spawnStarter(spawn = { x: 0, z: 0, yaw: 0 }, seed = 0, type = "pickup") {
     const old = this.get("starter");
     if (old) return old;
     const rec = ws.vehicles.get("starter");
     if (rec) return this._fromRecord(rec);
     const poop = mulberry((seed ^ 0x5eed9) >>> 0)() < POOP_CHANCE;
-    const v = new Vehicle({ id: "starter", type: poop ? "poopmobile" : "pickup", seed: poop ? 1969 : 1978, paint: poop ? POOP_PAINT : STARTER_PAINT, wearLook: 0.6 });
+    if (!VEHICLES[type]) type = "pickup";
+    // The Brazos keeps its teal; another vehicle wears its livery (taxi, police …) or a period colour picked by the seed
+    const paint = poop ? POOP_PAINT : type === "pickup" ? STARTER_PAINT
+      : VEHICLES[type].paint ?? PAINTS[(mulberry((seed ^ 0x9a1e7) >>> 0)() * PAINTS.length) | 0][1];
+    const v = new Vehicle({ id: "starter", type: poop ? "poopmobile" : type, seed: poop ? 1969 : type === "pickup" ? 1978 : seed, paint, wearLook: 0.6 });
     const s = v.slots, d = v.def;
     s.engine.cond = 62; s.battery.cond = 68; s.battery.charge = 82; s.radiator.cond = 64;
     s.wheelFL.cond = 58; s.wheelFR.cond = 63; s.wheelRL.cond = 55; s.wheelRR.cond = 60;
@@ -175,7 +215,8 @@ export class Vehicles {
   }
   // Extra (dev / debug / shops): add any vehicle. opts: { id, type, seed, x, z, yaw, pristine }
   spawn(opts) {
-    const v = new Vehicle({ id: opts.id || ws.newId("V"), type: opts.type || "pickup", seed: opts.seed || 1, paint: opts.paint, wearLook: opts.wearLook });
+    const t = VEHICLES[opts.type] ? opts.type : "pickup";
+    const v = new Vehicle({ id: opts.id || ws.newId("V"), type: t, seed: opts.seed || 1, paint: opts.paint ?? VEHICLES[t].paint, wearLook: opts.wearLook ?? (VEHICLES[t].kept ? 0.15 : undefined) });
     if (v.def.pristine) pristineVehicle(v);
     else if (opts.seed && !opts.pristine) seedVehicle(v, opts.seed);
     if (opts.paint !== undefined) v.paint = opts.paint;
@@ -191,7 +232,7 @@ export class Vehicles {
     return Math.abs(v.pos.x - s[0]) + Math.abs(v.pos.z - s[2]) > 0.75;
   }
   _remove(v, save = true) {
-    if (save && this.differs(v)) ws.vehicles.set(v.id, v.serialize());
+    if (save && !v.transient && this.differs(v)) ws.vehicles.set(v.id, v.serialize());
     if (this._litOn === v) this._park();
     emit("vehicle:unload", v);
     unregisterTargets(v);
@@ -200,6 +241,8 @@ export class Vehicles {
     this.list.splice(this.list.indexOf(v), 1); this.byId.delete(v.id);
   }
   remove(v, save = true) { if (this.byId.get(v.id) === v) this._remove(v, save); }
+  // A whole vehicle from a record (a convoy friend handed it over): added here, loaded and drawn
+  spawnRecord(rec) { if (!rec || !VEHICLES[rec.type] || this.byId.has(rec.id)) return null; return this._fromRecord(rec); }
 
   // Load / unload around the focus points (player, driven vehicle). Cheap: the full scan runs a few times a second.
   sync(focusPoints = []) {
@@ -229,11 +272,12 @@ export class Vehicles {
   }
 
   // Per frame: mesh sync, door / gauge / wheel animation, headlight rig.
-  update(dt, env) {
+  // alpha: fraction of a physics step since the last one (render interpolation, see Vehicle.update)
+  update(dt, env, alpha = 1) {
     let best = null, bd = Infinity;
     const f = this._focus[0];
     for (const v of this.list) {
-      v.update(dt, env);
+      v.update(dt, env, null, alpha);
       if (!v.rig || !v.rig.lit) continue;
       const d = v.occupied ? -1 : f ? (v.pos.x - f.x) ** 2 + (v.pos.z - f.z) ** 2 : 0;
       if (d < bd && d < 150 * 150) { bd = d; best = v; }
@@ -245,11 +289,16 @@ export class Vehicles {
           best.rig.root.add(s, s.target);
           s.position.set(p[0], p[1], p[2]);
           s.target.position.set(p[0] * 1.5, p[1] - 1.0, p[2] + 24);
-          s.intensity = 420;
         });
         this._litOn = best;
       } else this._park();
     }
+    // A headlamp knocked out in a crash (breakage.js) throws no light (+x is the vehicle's left)
+    if (this._litOn) {
+      const v = this._litOn;
+      this.spots.forEach((s, i) => { const p = v.rig.lampPos[i]; s.intensity = p && v.lost[p[0] > 0 ? "headL" : "headR"] ? 0 : 420; });
+    }
+    stepDebris(dt, f);
   }
   _park() {
     for (const s of this.spots) { this.lightHome.add(s, s.target); s.intensity = 0; s.position.set(0, -50, 0); s.target.position.set(0, -51, 1); }
@@ -268,10 +317,10 @@ export class Vehicles {
   }
 
   // Write every loaded, modified vehicle to ws.vehicles (call before saving)
-  flush() { for (const v of this.list) if (this.differs(v)) ws.vehicles.set(v.id, v.serialize()); }
+  flush() { for (const v of this.list) if (!v.transient && this.differs(v)) ws.vehicles.set(v.id, v.serialize()); }
 
   // Drop every loaded vehicle without saving (new game / load game: call, then ws.restore(), then sync again)
-  clear() { for (const v of [...this.list]) this._remove(v, false); this._scan = true; }
+  clear() { for (const v of [...this.list]) this._remove(v, false); this._scan = true; clearDebris(); }
 
   dispose() {
     this.clear();

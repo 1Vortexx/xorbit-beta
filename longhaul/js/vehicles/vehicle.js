@@ -6,14 +6,21 @@ import { notify, sfx } from "../core/bus.js";
 import { VEHICLES, GRAVITY, WHEEL_SLOTS, SLOTS, SLOT_LABEL } from "./defs.js";
 import { ground, SURFACES, bumpNoise, mulberry } from "./ground.js";
 import { COMPONENT_ITEMS, ENGINES, fitProblem, makeComponent, partNote } from "./components.js";
+import { breakParts, refitParts, missingList, PART_KEYS } from "./breakage.js";
 import {
   powertrainStep, conditionStep, applyImpact, beginCrank, stopEngine, warnings, batteryCharge, missingWheels,
   startProblem, driveProblem, TUNING, OVERHEAT, impactAt,
 } from "./powertrain.js";
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const smooth01 = (t) => { const v = clamp(t, 0, 1); return v * v * (3 - 2 * v); };
 const Y = new THREE.Vector3(0, 1, 0);
 const DRUM_R = 0.13, FLAT_DROP = 0.07;
+// Soft sand: every tyre sits in it a little deeper the longer the vehicle stays on sand (settle, up to SETTLE × wheel
+// radius after SOAK seconds), and digs itself a hole when it spins (dig, up to DIG_MAX × wheel radius). Both drag at
+// the tyre; a deep enough hole is more than a rear-drive truck can climb out of. Rolling freely climbs out of the rut,
+// rocking between drive and reverse packs it, and Recover (dig out) clears it.
+const SETTLE = 0.14, SOAK = 90, DIG_MAX = 0.55, SETTLE_DRAG = 0.6, DIG_DRAG = 1.6;
 const NO_INPUT = { throttle: 0, steer: 0, handbrake: false, shiftUp: false, shiftDown: false };
 const DEFAULT_ENV = { ambient: 30, wet: 0, sand: 0, wear: 1, night: false };
 
@@ -22,6 +29,7 @@ const v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), v3 = new THREE.Vector3
 const r = new THREE.Vector3(), mp = new THREE.Vector3(), n = new THREE.Vector3(), vp = new THREE.Vector3();
 const fdir = new THREE.Vector3(), sdir = new THREE.Vector3(), up = new THREE.Vector3(), fwd = new THREE.Vector3();
 const force = new THREE.Vector3(), torque = new THREE.Vector3(), tire = new THREE.Vector3(), rApply = new THREE.Vector3();
+const STEER_SLIP = 0.075;        // rad of extra front angle allowed at speed (about the tyres' peak slip, see ground.js)
 const qInv = new THREE.Quaternion(), dq = new THREE.Quaternion(), qSteer = new THREE.Quaternion();
 const m4 = new THREE.Matrix4(), pt = { x: 0, z: 0 }, hit = {};
 const qc = new THREE.Quaternion(), tq = new THREE.Vector3();
@@ -42,6 +50,10 @@ export class Vehicle {
 
     this.pos = new THREE.Vector3(0, this.def.comH, 0);
     this.quat = new THREE.Quaternion();
+    // Render pose: the physics runs at a fixed step, frames don't line up with it, so the mesh and the cameras are
+    // drawn between the last two steps (update(…, alpha)) instead of snapping to the latest one – no judder
+    this.renderPos = this.pos.clone(); this.renderQuat = new THREE.Quaternion();
+    this._prevPos = this.pos.clone(); this._prevQuat = new THREE.Quaternion(); this._hasPrev = false;
     this.vel = new THREE.Vector3();
     this.angVel = new THREE.Vector3();
     this.speed = 0;
@@ -58,8 +70,8 @@ export class Vehicle {
     };
     this.fuel = d.tank * 0.5; this.oil = d.oilCap; this.coolant = d.coolantCap; this.waterFrac = 0;
     this.temp = 30; this.bodyCond = 100; this.odometer = 0;
-    this.doors = { driver: 0, passenger: 0, hood: 0, [d.rearDoor]: 0 };
-    this.doorTarget = { driver: 0, passenger: 0, hood: 0, [d.rearDoor]: 0 };
+    this.doors = { driver: 0, passenger: 0, hood: 0, ...(d.rearDoor ? { [d.rearDoor]: 0 } : {}) };
+    this.doorTarget = { driver: 0, passenger: 0, hood: 0, ...(d.rearDoor ? { [d.rearDoor]: 0 } : {}) };
     this.cargo = { zone: d.cargoZone, items: [] };
     this.occupied = false;
     this.seats = Object.fromEntries(Object.keys(d.seats).map(k => [k, null]));
@@ -71,6 +83,9 @@ export class Vehicle {
     this.dents = [];                 // visible crash damage: [{ p: [x,y,z], n: [x,y,z] inward, r, depth }] vehicle-local, saved
     this.dentQ = [];                 // new dents / spark bursts for the visual rig to apply (models.js)
     this.dentsReset = false;         // set by repair(): the rig rebuilds the body from the undamaged shape
+    this.lost = {};                  // parts knocked off in crashes (breakage.js): { bumperF: true, headL: true, … }, saved
+    this.partDmg = {};               // crash damage each breakable part has collected so far, saved
+    this.radLoose = false;           // radiator knocked off its mounts: leaks coolant until it is taken out and refitted
     this._scrapeT = 0;
     this.lastEnv = DEFAULT_ENV;
 
@@ -83,7 +98,8 @@ export class Vehicle {
     this.driveRadius = d.wheelR;
 
     // Chassis state
-    this.wheels = d.wheels.map((w, i) => ({ x: w.x, z: w.z, front: w.front, comp: d.sag[i], contact: false, spin: 0, slip: 0, surface: "asphalt", load: 0 }));
+    this.wheels = d.wheels.map((w, i) => ({ x: w.x, z: w.z, front: w.front, comp: d.sag[i], contact: false, spin: 0, slip: 0, surface: "asphalt", load: 0, dig: 0, sink: 0 }));
+    this.sandSoak = 0; this.bogT = 0; this.bogged = false; this._rockDir = 0;
     this.grounded = 0; this.upright = 1; this.surface = "asphalt";
     this.impact = 0;                 // crash severity since the last telemetry() call
     this.asleep = false; this._still = 0; this._wasDriven = false;
@@ -140,6 +156,7 @@ export class Vehicle {
     if (why) return why;
     this.slots[slot] = item;
     if (slot === "engine") { this.rpm = 0; }
+    if (slot === "radiator") this.radLoose = false;           // refitted: back on its mounts
     this.wake(); this.modified(); this.rig?.slotsChanged();
     return null;
   }
@@ -148,7 +165,7 @@ export class Vehicle {
     if (!item) return null;
     this.slots[slot] = null;
     if (slot === "engine" || slot === "battery") { if (this.ign !== "off" && (slot === "engine" || this.ign !== "running")) stopEngine(this, "off"); }
-    if (slot === "radiator") this.coolant = 0;
+    if (slot === "radiator") { this.coolant = 0; this.radLoose = false; }
     this.wake(); this.modified(); this.rig?.slotsChanged();
     return item;
   }
@@ -178,6 +195,7 @@ export class Vehicle {
         this.dentsReset = true;
       }
       this.bodyCond = Math.min(100, this.bodyCond + amount);
+      refitParts(this);                                       // knocked-off bumpers, lamps and mirrors go back on
     }
     const e = this.slots.engine;
     if (e && what !== "body") e.cond = Math.min(100, e.cond + amount);
@@ -202,8 +220,10 @@ export class Vehicle {
     this.quat.setFromRotationMatrix(m4).normalize();
     const h0 = hr + pitch * (0 - d.axleR);
     this.pos.set(x, h0 + d.comH * v3.y + 0.01, z);
+    this._hasPrev = false;
     this.vel.set(0, 0, 0); this.angVel.set(0, 0, 0); this.steer = 0; this.speed = 0;
-    for (let i = 0; i < 4; i++) this.wheels[i].comp = d.sag[i];
+    for (let i = 0; i < 4; i++) { const w = this.wheels[i]; w.comp = d.sag[i]; w.dig = 0; w.sink = 0; }
+    this.sandSoak = 0; this.bogT = 0; this.bogged = false;
     this.wake();
     return this;
   }
@@ -265,6 +285,11 @@ export class Vehicle {
     const e = this.def.seatEye;
     return out.set(e[0], e[1], e[2]).applyQuaternion(this.quat).add(this.pos);
   }
+  // The driver's eye on the drawn (interpolated) body – for the cab camera, so it moves with the mesh
+  renderEye(out = new THREE.Vector3()) {
+    const e = this.def.seatEye;
+    return out.set(e[0], e[1], e[2]).applyQuaternion(this.renderQuat).add(this.renderPos);
+  }
   localToWorld(lx, ly, lz, out = new THREE.Vector3()) { return out.set(lx, ly, lz).applyQuaternion(this.quat).add(this.pos); }
   exitSpots() {
     return this.def.exits.map(([x, z]) => { v1.set(x, 0, z).applyQuaternion(this.quat); return { x: this.pos.x + v1.x, z: this.pos.z + v1.z }; });
@@ -277,15 +302,17 @@ export class Vehicle {
       const zc = (z0 + z1) / 2;
       return { kind: "box", x: this.pos.x + s * zc, z: this.pos.z + c * zc, hx: d.halfW, hz: (z1 - z0) / 2, yaw, y0: base + 0.15, y1: base + top, vehicle: this };
     };
-    return [box(b.zCabBack, d.zFront, b.roofY), box(d.zRear, b.zCabBack, b.style === "pickup" ? b.beltY : b.deckY)];
+    return d.colBoxes.map(([z0, z1, top]) => box(z0, z1, top));
   }
   inspect() {
     const d = this.def, out = [];
     for (const slot of SLOTS) {
       const item = this.slots[slot];
-      out.push({ slot, label: SLOT_LABEL[slot], item, cond: item ? Math.round(item.cond ?? 100) : 0, note: item ? `${COMPONENT_ITEMS[item.type].name}: ${partNote(item)}` : "missing" });
+      const loose = slot === "radiator" && item && this.radLoose ? "knocked off its mounts and leaking: take it out and refit it" : null;
+      out.push({ slot, label: SLOT_LABEL[slot], item, cond: item ? Math.round(item.cond ?? 100) : 0, note: item ? `${COMPONENT_ITEMS[item.type].name}: ${loose || partNote(item)}` : "missing" });
     }
-    out.push({ slot: "body", label: "Body", item: null, cond: Math.round(this.bodyCond), note: this.bodyCond < 35 ? "leaking fuel" : this.bodyCond < 70 ? "dented" : "straight" });
+    const gone = missingList(this);
+    out.push({ slot: "body", label: "Body", item: null, cond: Math.round(this.bodyCond), note: (this.bodyCond < 35 ? "leaking fuel" : this.bodyCond < 70 ? "dented" : "straight") + (gone ? ` · missing ${gone}` : "") });
     out.push({ slot: "fuel", label: "Fuel", item: null, cond: Math.round((this.fuel / d.tank) * 100), note: `${this.fuel.toFixed(1)} / ${d.tank} L` });
     out.push({ slot: "oil", label: "Engine oil", item: null, cond: Math.round((this.oil / d.oilCap) * 100), note: `${this.oil.toFixed(1)} / ${d.oilCap} L` });
     out.push({ slot: "coolant", label: "Coolant", item: null, cond: Math.round((this.coolant / d.coolantCap) * 100), note: `${this.coolant.toFixed(1)} / ${d.coolantCap} L${this.waterFrac > 0.4 ? " (mostly water)" : ""}` });
@@ -301,8 +328,12 @@ export class Vehicle {
     const d = this.def, s = this.slots;
     const impact = this.impact; if (consumeImpact) this.impact = 0;
     return {
-      speed: this.speed, rpm: this.rpm, redline: this.redline, cyl: this.engineSpec?.cyl, gear: this.gearLabel(), gearMode: this.gearMode, ignition: this.ign,
+      speed: this.speed, rpm: this.rpm, redline: this.redline, cyl: this.engineSpec?.cyl, diesel: !!this.engineSpec?.diesel,
+      engineType: s.engine ? s.engine.type : null, idle: this.engineSpec?.idle ?? 700, shiftT: this.shiftT,
+      hoodOpen: this.doors.hood > 0.25, doorOpen: Math.max(this.doors.driver || 0, this.doors.passenger || 0), crankT: this.crankT,
+      gear: this.gearLabel(), gearMode: this.gearMode, ignition: this.ign,
       throttle: this.throttle, brake: this.brake, load: this.load, slip: this.slip, surface: this.surface, grounded: this.grounded,
+      bogged: this.bogged, sink: Math.max(...this.wheels.map((w) => w.sink)),
       fuel: this.fuel, tank: d.tank, temp: this.temp, overheating: this.temp > OVERHEAT,
       oil: this.oil, oilCap: d.oilCap, oilPressure: this.oilPressure, coolant: this.coolant, coolantCap: d.coolantCap,
       battery: batteryCharge(this), charging: this.charging,
@@ -316,6 +347,7 @@ export class Vehicle {
   // ── Fixed step ──────────────────────────────────────────────────────────────────────────
   // input = null → parked (brakes held). env see ARCHITECTURE §5.
   step(dt, input, env = DEFAULT_ENV, others = null) {
+    this._prevPos.copy(this.pos); this._prevQuat.copy(this.quat); this._hasPrev = true;
     const previousGear = this.gear;
     const driven = !!input;
     if (driven !== this._wasDriven) { this._wasDriven = driven; this.wake(); }
@@ -337,9 +369,13 @@ export class Vehicle {
     const speed = this.speed, speedAbs = Math.abs(speed);
 
     // ── Controls ──
-    const maxSteer = Math.min(d.steerLock, Math.atan((d.wheelbase * 11.3) / Math.max(1, speed * speed)));
+    // Speed-sensitive lock: no more front angle than the tyres can turn into cornering force (latG), and heavy
+    // steering boxes (trucks, buses) wind on more slowly
+    // The tyres need a few degrees of slip on top of the path's own angle to reach their grip: allow it, or the car
+    // runs wide before it ever uses what the tyres have
+    const maxSteer = Math.min(d.steerLock, Math.atan((d.wheelbase * GRAVITY * d.latG) / Math.max(1, speed * speed)) + STEER_SLIP);
     const target = clamp(inp.steer, -1, 1) * maxSteer;
-    const rate = (Math.abs(target) < Math.abs(this.steer) ? 3.4 : 2.2) * dt;
+    const rate = (Math.abs(target) < Math.abs(this.steer) ? 3.4 : 2.2) * d.steerRate * dt;
     this.steer += clamp(target - this.steer, -rate, rate);
 
     let gas = 0, brake = 0;
@@ -361,12 +397,14 @@ export class Vehicle {
       brake = 1;
       if (!this.occupied && this.ign === "on") this.ign = "off";
     }
+    // A front door left open swings itself shut once the vehicle is moving
+    if (driven && speedAbs > 1.6) for (const dn of ["driver", "passenger"]) if (this.doorTarget[dn] > 0.5) this.setDoor(dn, false);
     this.throttle += clamp(gas - this.throttle, -8 * dt, 5 * dt);
     this.brake += clamp(brake - this.brake, -10 * dt, 8 * dt);
     const hand = !!inp.handbrake || this.parkingBrake || !driven;
 
     const drive = powertrainStep(this, dt, this.throttle, env);
-    if (this.gear !== previousGear && this.occupied) sfx("gear_shift", {pos: this.pos});
+    if (this.gear !== previousGear && this.occupied) sfx("gear_shift", { pos: this.pos, manual: this.gearMode === "manual", to: this.gear });
 
     // ── Forces ──
     force.set(0, -GRAVITY * d.mass, 0);
@@ -377,17 +415,25 @@ export class Vehicle {
     const wet = env.wet || 0;
     const brakeTotal = d.brakeG * d.mass * GRAVITY * this.brake;
     let slipMax = 0, drivenContacts = 0;
-    for (let wi = 2; wi < 4; wi++) if (this.wheels[wi].contact) drivenContacts++;
+    for (let wi = 0; wi < 4; wi++) if (d.wheels[wi].driven && this.wheels[wi].contact) drivenContacts++;
     const hubY = d.wheelR - d.comH;
+    // Rocking a bogged vehicle (drive, then reverse, then drive…) packs the sand at the ends of the ruts
+    const driveDir = Math.sign(drive);
+    if (driveDir && this._rockDir && driveDir !== this._rockDir) for (const w of this.wheels) if (w.dig > 0.08 * d.wheelR) w.dig *= 0.65;
+    if (driveDir) this._rockDir = driveDir;
+    const settle = SETTLE * d.wheelR * smooth01(this.sandSoak / SOAK);
+    let sandWheels = 0;
 
     for (let wi = 0; wi < 4; wi++) {
-      const w = this.wheels[wi], item = this.slots[WHEEL_SLOTS[wi]];
+      const w = this.wheels[wi], item = this.slots[WHEEL_SLOTS[wi]], driv = d.wheels[wi].driven;
       const cr = !item ? DRUM_R : item.flat ? d.wheelR - FLAT_DROP : d.wheelR;   // contact radius
       r.set(w.x, hubY - d.sag[wi], w.z).applyQuaternion(this.quat);              // hub at full droop
       mp.copy(this.pos).add(r);
-      const surf = ground.surfaceAt(mp.x, mp.z), S = SURFACES[surf] || SURFACES.asphalt;
+      const surf = ground.surfaceAt(mp.x, mp.z), S = SURFACES[surf] || SURFACES.asphalt, sand = surf === "sand";
       let gh = ground.heightAt(mp.x, mp.z);
       if (S.rough) gh += S.rough * bumpNoise(mp.x * 1.4, mp.z * 1.4);
+      w.sink = sand ? settle + w.dig : 0;
+      gh -= w.sink;                                       // the tyre sits down in soft sand
       let comp = cr - (mp.y - gh);
       const compPrev = w.comp;
       w.contact = comp > 0 && up.y > 0.2;
@@ -395,7 +441,7 @@ export class Vehicle {
       vp.copy(this.vel).add(v1);
       if (!w.contact) {
         w.comp = Math.max(0, w.comp - 2.5 * dt);
-        w.spin += ((w.front ? speed : speed * (1 + this.slip)) / d.wheelR) * dt; w.slip = 0; w.load = 0;
+        w.spin += ((driv ? speed * (1 + this.slip) : speed) / d.wheelR) * dt; w.slip = 0; w.load = 0;
         continue;
       }
       this.grounded++;
@@ -421,23 +467,27 @@ export class Vehicle {
       sdir.copy(n).cross(fdir).normalize();
       const vf = vp.dot(fdir), vs = vp.dot(sdir), vfa = Math.abs(vf);
 
-      const tyre = !item ? 0.42 : item.flat ? 0.5 : (0.7 + 0.3 * Math.min(1, item.cond / 60)) * (COMPONENT_ITEMS[item.type].grip || 1);
+      // Tyre: tread wear, compound (grip), off-road pattern on loose ground (loose), carcass stiffness (peak slip angle)
+      const tdef = item && COMPONENT_ITEMS[item.type], loose = surf === "dirt" || surf === "gravel" || surf === "sand" || surf === "water";
+      const tyre = !item ? 0.42 : item.flat ? 0.5 : (0.7 + 0.3 * Math.min(1, item.cond / 60)) * (tdef.grip || 1) * (loose ? tdef.loose || 1 : 1);
+      const peak = S.peak * (tdef?.peak || 1);
       const Nstat = d.cornerMass[wi] * GRAVITY;
       let mu = S.mu * tyre * (1 - S.wet * wet) * clamp(1.08 - 0.08 * (N / Nstat), 0.82, 1.08);
-      const roll = !item ? 0.5 : S.roll + (item.flat ? 0.13 : 0) + (env.sand ? 0.004 * env.sand : 0);
+      const roll = (!item ? 0.5 : S.roll + (item.flat ? 0.13 : 0) + (env.sand ? 0.004 * env.sand : 0))
+        + (sand ? (SETTLE_DRAG * settle + DIG_DRAG * w.dig) / d.wheelR : 0);
       const maxF = mu * N;
 
       // Lateral: slip-angle curve at speed, static hold (with gravity compensation) at a crawl
       const alpha = Math.abs(Math.atan2(vs, vfa + 0.6));
       const low = clamp(1 - (vfa - 1.5) / 2.5, 0, 1);
-      let curve = Math.min(1, alpha / S.peak + low);
-      if (alpha > S.peak) curve *= 1 - 0.14 * Math.min(1, (alpha - S.peak) / 0.5);
+      let curve = Math.min(1, alpha / peak + low);
+      if (alpha > peak) curve *= 1 - 0.14 * Math.min(1, (alpha - peak) / 0.5);
       const latNeed = mq * (-(vs / dt) * 0.5 + GRAVITY * sdir.y);
       let lat = clamp(latNeed, -maxF * curve, maxF * curve);
 
       // Longitudinal: drive + passive (brake, rolling resistance) that can only oppose motion
       let lon = 0, B = roll * N;
-      if (!w.front && drive && drivenContacts) lon = drive / drivenContacts;
+      if (driv && drive && drivenContacts) lon = drive / drivenContacts;
       B += brakeTotal * (w.front ? d.brakeBias : 1 - d.brakeBias) / 2;
       if (hand && !w.front) B += d.mass * GRAVITY * 0.45;
       if (!item) B += maxF;
@@ -447,8 +497,16 @@ export class Vehicle {
 
       const tot = Math.hypot(lat, lon);
       if (tot > maxF && tot > 0) { lat *= maxF / tot; lon *= maxF / tot; }
-      w.slip = clamp(Math.max((demand - maxF) / (maxF + 1), (alpha - S.peak * 1.3) / 0.35 * Math.min(1, vfa / 4), (B > maxF && vfa > 2) ? 1 : 0), 0, 1);
+      w.slip = clamp(Math.max((demand - maxF) / (maxF + 1), (alpha - peak * 1.3) / 0.35 * Math.min(1, vfa / 4), (B > maxF && vfa > 2) ? 1 : 0), 0, 1);
       if (w.slip > slipMax) slipMax = w.slip;
+      // Soft sand: a spinning tyre digs down (driven ones far faster, off-road tread less), one that rolls without
+      // spinning climbs out of its rut; off the sand the hole is left behind
+      if (sand) {
+        sandWheels++;
+        let rate = (driv ? 0.07 : 0.015) * w.slip * d.wheelR / (tdef?.loose || 1);
+        if (vfa > 0.2 && w.slip < 0.2) rate -= 0.06 * d.wheelR;
+        w.dig = clamp(w.dig + rate * dt, 0, DIG_MAX * d.wheelR);
+      } else w.dig = Math.max(0, w.dig - 0.5 * dt);
 
       tire.copy(fdir).multiplyScalar(lon).addScaledVector(sdir, lat);
       force.add(tire);
@@ -458,9 +516,20 @@ export class Vehicle {
       torque.add(v3.copy(rApply).cross(tire));
 
       const locked = B > maxF && this.brake > 0.9 || (hand && !w.front && (inp.handbrake || this.parkingBrake));
-      w.spin += (locked ? 0 : (vf / d.wheelR) * (1 + (!w.front && demand > maxF ? Math.sign(drive) * Math.sign(vf || 1) * 0.8 * w.slip + (vfa < 2 ? w.slip * 6 / Math.max(vfa, 0.5) : 0) : 0))) * dt;
+      w.spin += (locked ? 0 : (vf / d.wheelR) * (1 + (driv && demand > maxF ? Math.sign(drive) * Math.sign(vf || 1) * 0.8 * w.slip + (vfa < 2 ? w.slip * 6 / Math.max(vfa, 0.5) : 0) : 0))) * dt;
     }
     this.slip += (slipMax - this.slip) * Math.min(1, dt * 10);
+    // Time on sand settles the whole vehicle in; firm ground lets it ride back up
+    this.sandSoak = sandWheels >= 2 ? Math.min(SOAK, this.sandSoak + dt * (speedAbs < 8 ? 1 : 0.5)) : Math.max(0, this.sandSoak - 4 * dt);
+    { // Bogged: on sand, dug in, trying to go and going nowhere
+      let dig = 0, n = 0;
+      for (let wi = 0; wi < 4; wi++) if (d.wheels[wi].driven) { dig += this.wheels[wi].dig; n++; }
+      const stuck = sandWheels >= 2 && n && dig / n > 0.18 * d.wheelR && speedAbs < 0.6 && Math.abs(this.throttle) > 0.3;
+      this.bogT = stuck ? this.bogT + dt : Math.max(0, this.bogT - dt * 0.5);
+      const was = this.bogged;
+      this.bogged = this.bogT > 1.5;
+      if (this.bogged && !was) this.say("You're bogged in the sand. Ease off the throttle and rock it between drive and reverse, or dig it out.", "warn", "sand");
+    }
     if (this.grounded) this.surface = this.wheels[this.wheels[2].contact ? 2 : this.wheels[0].contact ? 0 : this.wheels[1].contact ? 1 : 3].surface;
 
     // Hull contact (belly, on its side / roof)
@@ -571,8 +640,9 @@ export class Vehicle {
     fwd.set(0, 0, 1).applyQuaternion(this.quat);
     const R = d.halfW, base = this.pos.y - d.comH;
     const y0 = base + 0.3, y1 = base + d.height;
-    const zs = [d.zFront - R, (d.zFront + d.zRear) / 2, d.zRear + R];
-    for (let ci = 0; ci < 3; ci++) {
+    // Circles of the body's half width down its length (more of them on long vehicles so nothing slips between)
+    const nC = Math.max(3, Math.ceil((d.zFront - d.zRear - 2 * R) / (1.4 * R)) + 1), zs = this._zs || (this._zs = Array.from({ length: nC }, (_, k) => d.zFront - R - (k / (nC - 1)) * (d.zFront - d.zRear - 2 * R)));
+    for (let ci = 0; ci < zs.length; ci++) {
       const cz = zs[ci];
       pt.x = this.pos.x + fwd.x * cz; pt.z = this.pos.z + fwd.z * cz;
       const px = pt.x, pz = pt.z;
@@ -637,6 +707,7 @@ export class Vehicle {
       if (Math.abs(vt) > 4 && -vn < 2.5 && this.time - this._scrapeT > SCRAPE_EVERY) {
         this._scrapeT = this.time;
         this._queue({ p: [lx, hy, lz], n: [nlx, 0, nlz], r: 0, depth: 0, sparks: Math.min(1, Math.abs(vt) / 15) });
+        if (Math.abs(vt) > 8) breakParts(this, Math.min(12, (Math.abs(vt) - 4) * 1.2), lx, lz, true);   // mirrors and lamps snap off
       }
       if (-vn > 2.5 && first) {
         const sev = (-vn - 2.5) * 2.2 * response;
@@ -646,12 +717,18 @@ export class Vehicle {
           this.impact += mine; this.impactSum += mine;
           impactAt(this, mine, rx * fwd.z - rz * fwd.x, rx * fwd.x + rz * fwd.z);
           const oy = ov.yaw, os = Math.sin(oy), oc = Math.cos(oy);
-          ov.impact += theirs; ov.impactSum += theirs;
-          impactAt(ov, theirs, ox * oc - oz * os, ox * os + oz * oc);
+          breakParts(this, mine, lx, lz);
+          // A convoy member's truck (ov.ghost) is only drawn here: its own game damages it and sends the result
+          if (!ov.ghost) {
+            ov.impact += theirs; ov.impactSum += theirs;
+            impactAt(ov, theirs, ox * oc - oz * os, ox * os + oz * oc);
+            breakParts(ov, theirs, ox * oc - oz * os, ox * os + oz * oc);
+          }
           this.addDent(lx, hy, lz, nlx, 0, nlz, mine);
-          ov.addDent(ox * oc - oz * os, cy - ov.pos.y, ox * os + oz * oc, -(nx * oc - nz * os), 0, -(nx * os + nz * oc), theirs);
+          if (!ov.ghost) ov.addDent(ox * oc - oz * os, cy - ov.pos.y, ox * os + oz * oc, -(nx * oc - nz * os), 0, -(nx * os + nz * oc), theirs);
         } else {
           this.impact += sev; this.impactSum += sev; applyImpact(this, sev, ci === 0);
+          breakParts(this, sev, lx, lz);
           this.addDent(lx, hy, lz, nlx, 0, nlz, sev);
         }
       }
@@ -683,15 +760,20 @@ export class Vehicle {
   _queue(e) { if (this.dentQ.length < 16) this.dentQ.push(e); }
 
   // ── Per frame ───────────────────────────────────────────────────────────────────────────
-  update(dt, env = DEFAULT_ENV, focus = null) {
+  // alpha: how far the frame is between the previous physics step and the latest one (0..1)
+  update(dt, env = DEFAULT_ENV, focus = null, alpha = 1) {
     let moving = false;
     for (const k in this.doors) {
       const t = this.doorTarget[k], c = this.doors[k];
       if (c !== t) { const sp = (k === "hood" ? 1.6 : 2.6) * dt; this.doors[k] = c < t ? Math.min(t, c + sp) : Math.max(t, c - sp); moving = true; }
     }
     if (this._pourT > 0) { this._pourT -= dt; if (this._pourT <= 0) sfx("pour_stop", { pos: this.pos }); }
-    this.mesh.position.copy(this.pos);
-    this.mesh.quaternion.copy(this.quat);
+    if (this._hasPrev && alpha < 1 && this._prevPos.distanceToSquared(this.pos) < 25) {
+      this.renderPos.lerpVectors(this._prevPos, this.pos, alpha);
+      this.renderQuat.slerpQuaternions(this._prevQuat, this.quat, alpha);
+    } else { this.renderPos.copy(this.pos); this.renderQuat.copy(this.quat); }
+    this.mesh.position.copy(this.renderPos);
+    this.mesh.quaternion.copy(this.renderQuat);
     if (this.rig) this.rig.update(dt, env, moving, focus);
   }
 
@@ -710,13 +792,17 @@ export class Vehicle {
       parkingBrake: this.parkingBrake, lights: this.lights, rpm: this.rpm, steer: this.steer, time: this.time,
       pinned: this.pinned || undefined, impactSum: this.impactSum, rolledT: this._rolledT,
       dents: this.dents.length ? this.dents.map((dn) => ({ p: dn.p.slice(), n: dn.n.slice(), r: dn.r, depth: dn.depth })) : undefined,
+      lost: PART_KEYS.some((k) => this.lost[k]) ? PART_KEYS.filter((k) => this.lost[k]) : undefined,
+      partDmg: Object.keys(this.partDmg).length ? { ...this.partDmg } : undefined,
+      radLoose: this.radLoose || undefined,
     };
   }
   restore(rec) {
     if (!rec) return this;
     const d = this.def, num = (v, def, lo = -Infinity, hi = Infinity) => (typeof v === "number" && isFinite(v) ? clamp(v, lo, hi) : def);
     if (Array.isArray(rec.pos)) this.pos.fromArray(rec.pos);
-    if (Array.isArray(rec.quat)) this.quat.fromArray(rec.quat).normalize();
+    if (Array.isArray(rec.quat)) { this.quat.fromArray(rec.quat); if (Math.abs(this.quat.lengthSq() - 1) > 1e-9) this.quat.normalize(); }
+    this._hasPrev = false;
     this.vel.fromArray(rec.vel || [0, 0, 0]); this.angVel.fromArray(rec.angVel || [0, 0, 0]);
     if (rec.paint !== undefined) this.paint = rec.paint;
     if (rec.wearLook !== undefined) this.wearLook = rec.wearLook;
@@ -743,8 +829,13 @@ export class Vehicle {
     this.dents = Array.isArray(rec.dents) ? rec.dents.filter((dn) => dn && vec3(dn.p) && vec3(dn.n)).slice(0, MAX_DENTS)
       .map((dn) => ({ p: dn.p.slice(), n: dn.n.slice(), r: num(dn.r, 0.4, 0.1, 0.95), depth: num(dn.depth, 0, 0, 0.4) })) : [];
     this.dentQ = []; this.dentsReset = true;
+    this.lost = {};
+    if (Array.isArray(rec.lost)) for (const k of rec.lost) if (PART_KEYS.includes(k)) this.lost[k] = true;
+    this.partDmg = {};
+    if (rec.partDmg && typeof rec.partDmg === "object") for (const k of PART_KEYS) { const x = num(rec.partDmg[k], 0, 0, 500); if (x) this.partDmg[k] = x; }
+    this.radLoose = !!rec.radLoose && !!this.slots.radiator;
     this._contacts.clear();
-    this.wake(); this.rig?.slotsChanged();
+    this.wake(); this.rig?.slotsChanged(); this.rig?.syncLost?.();
     return this;
   }
 }

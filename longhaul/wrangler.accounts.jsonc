@@ -1,0 +1,13 @@
+// Cloudflare Workers static assets: accounts.tophatinteractive.co (the TopHat account page; a second Worker,
+// "tophat-accounts", built from the same GitHub repo)
+//   Build command: sh tools/build-accounts.sh   Deploy command: npx wrangler deploy --config wrangler.accounts.jsonc
+// Single-page mode: one-time links such as /m-… and /r-… aren't files, so they're answered with index.html.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tophat-accounts",
+  "compatibility_date": "2026-11-27",
+  "assets": {
+    "directory": "./dist-accounts",
+    "not_found_handling": "single-page-application"
+  }
+}

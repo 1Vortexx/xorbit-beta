@@ -28,6 +28,21 @@ button, input { font: inherit; color: inherit; }
   position: fixed; inset: 0; display: grid; place-items: center; z-index: 50; background: #0b0906;
   font: 600 13px var(--lh-display); letter-spacing: 0.3em; text-transform: uppercase; color: var(--lh-sand);
 }
+.boot-panel { padding: 1.5rem; text-align: center; }
+#boot-error {
+  position: fixed; inset: 0; z-index: 60; display: grid; place-items: center;
+  background: #0b0906; font: 400 0.95rem/1.5 var(--lh-ui);
+}
+#boot-retry { padding: 0.5rem 0.9rem; border: 1px solid var(--lh-amber); border-radius: 0.25rem;
+  background: transparent; color: var(--lh-amber); cursor: pointer; }
+#load-warning {
+  position: fixed; z-index: 85; top: max(0.8rem, env(safe-area-inset-top)); right: max(0.8rem, env(safe-area-inset-right));
+  display: flex; align-items: center; gap: 0.5rem; max-width: min(25rem, calc(100vw - 1.6rem)); padding: 0.35rem 0.45rem 0.35rem 0.85rem;
+  background: #611f1c; border: 1px solid #e87870; border-radius: 0.35rem; color: #fff3e8; box-shadow: 0 4px 16px #0007;
+  font: 600 0.85rem/1.4 var(--lh-ui); overflow-wrap: anywhere;
+}
+#load-warning p { margin: 0; }
+#load-warning button { flex: none; background: transparent; border: 0; min-width: 2rem; min-height: 2rem; cursor: pointer; font-size: 1.2rem; }
 .ic { width: 1.15em; height: 1.15em; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vertical-align: -0.2em; }
 .ic-crit .fillc { fill: currentColor; stroke: currentColor; stroke-width: 1; }
 .ic-crit .cut { stroke: #1a0b06; stroke-width: 2.6; }
@@ -37,7 +52,7 @@ kbd {
   font: 600 0.78em/1 var(--lh-mono); color: var(--lh-bone); white-space: nowrap; text-shadow: none; flex: none;
 }
 
-/* Opening: X-ORBIT Studios fades in, then collapses into a point in the middle; the Long Haul logo pops out of it with
+/* Opening: TopHat Interactive fades in, then collapses into a point in the middle; the Long Haul logo pops out of it with
    a loading bar and tips underneath (js/main.js drives the bar); when it's full, "Press any key to start".
    .to-game jumps to the Long Haul logo, .ready shows the prompt, .skip fades into the main menu. */
 #splash { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; background: #0b0906; overflow: hidden; }
@@ -104,3 +119,26 @@ kbd {
 #studio-start:focus-visible { outline:2px solid var(--lh-amber); }
 #splash.studio-finish .studio-first { opacity:0; transform:scale(.04); }
 @media(prefers-reduced-motion:reduce){#splash .studio-first{transition:none;}}
+/* The intro after "start" (index.html): the TopHat video, the seizure warning and the legal notice, one at a time */
+#splash .intro-step { opacity: 0; visibility: hidden; transition: opacity 600ms ease, visibility 0s linear 600ms; }
+#splash .intro-step.on { opacity: 1; visibility: visible; transition: opacity 600ms ease, visibility 0s; }
+#splash .intro-video { width: 100%; height: 100%; object-fit: contain; background: #000; pointer-events: none; }
+#splash .intro-card { width: min(88vw, 46em); text-align: center; color: var(--lh-bone); font: 500 clamp(14px, 0.7vw + 0.6vh + 7px, 19px)/1.6 var(--lh-ui); }
+#splash .intro-card h2 { margin: 0 0 1.1em; color: var(--lh-amber); font: 700 clamp(18px, 1.2vw + 1vh + 8px, 30px)/1.2 var(--lh-display); letter-spacing: 0.04em; }
+#splash .intro-card p { margin: 0 0 1em; }
+#splash .intro-legal p { color: var(--lh-sand); }
+#splash .intro-legal .intro-small { margin-top: 1.6em; font-size: 0.82em; opacity: 0.8; }
+#splash .intro-hint { align-self: end; margin: 0 0 4vh; color: var(--lh-sand); opacity: 0; font: 600 clamp(11px, 0.6vw + 0.5vh + 5px, 15px)/1 var(--lh-display); letter-spacing: 0.12em;
+  transition: opacity 600ms ease; pointer-events: none; }
+#splash .intro-hint.on { opacity: 0.7; transition-delay: 1.2s; }
+@media (prefers-reduced-motion: reduce) { #splash .intro-step, #splash .intro-step.on, #splash .intro-hint { transition: none; } }
+
+/* iPhone / iPad in the browser: install to the Home Screen first (index.html) */
+#ios-gate { position: fixed; inset: 0; z-index: 200; overflow-y: auto; display: grid; align-content: center; justify-items: center; gap: 1em;
+  padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+  background: #0b0906; color: var(--lh-bone); font: 16px/1.45 var(--lh-ui); text-align: center; }
+#ios-gate img { width: min(70vw, 340px); height: auto; }
+#ios-gate h1 { margin: 0; font: 700 1.35em/1.2 var(--lh-display); letter-spacing: 0.04em; text-transform: uppercase; color: var(--lh-amber); }
+#ios-gate ol { margin: 0; padding: 0 0 0 1.4em; max-width: 26em; display: grid; gap: 0.6em; text-align: left; }
+#ios-gate p { margin: 0; max-width: 26em; color: var(--lh-sand); font-size: 0.92em; }
+#ios-gate svg { width: 1.2em; height: 1.2em; vertical-align: -0.2em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }

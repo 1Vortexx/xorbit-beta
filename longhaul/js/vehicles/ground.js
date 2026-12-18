@@ -46,6 +46,7 @@ export const SURFACES = {
   concrete: { mu: 0.95, roll: 0.014, peak: 0.13, rough: 0.0,   wet: 0.25 },
   wood:     { mu: 0.8,  roll: 0.02,  peak: 0.15, rough: 0.004, wet: 0.35 },
   gravel:   { mu: 0.72, roll: 0.032, peak: 0.2,  rough: 0.012, wet: 0.15 },
+  water:    { mu: 0.43, roll: 0.105, peak: 0.25, rough: 0.012, wet: 0.08 },
   dirt:     { mu: 0.68, roll: 0.04,  peak: 0.21, rough: 0.016, wet: 0.38 },
   rock:     { mu: 0.8,  roll: 0.03,  peak: 0.17, rough: 0.028, wet: 0.2 },
   sand:     { mu: 0.56, roll: 0.085, peak: 0.24, rough: 0.018, wet: 0.05 },

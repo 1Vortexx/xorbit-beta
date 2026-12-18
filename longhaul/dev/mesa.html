@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Red Mesa Junction · Long Haul</title>
+  <link rel="icon" href="data:,">
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; overflow: hidden; color: #f5e8d4; background: #1c2527; font: 14px/1.45 system-ui, sans-serif; }
+    canvas { display: block; width: 100%; height: 100dvh; touch-action: none; }
+    #controls { position: fixed; top: 16px; left: 16px; max-width: calc(100% - 32px); padding: 13px;
+      background: #202423ee; border: 1px solid #c1a27b66; border-radius: 8px; }
+    h1 { font: 600 23px/1.1 Georgia, serif; margin: 0 0 10px; }
+    .row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+    button { min-height: 30px; padding: 4px 9px; color: inherit; background: #333a37; border: 1px solid #7f7d6d;
+      border-radius: 4px; font: inherit; }
+    button[aria-pressed="true"] { color: #281d14; background: #dfb680; border-color: #dfb680; }
+    button:focus-visible { outline: 2px solid #fff2c6; outline-offset: 2px; }
+    p { margin: 8px 0 0; }
+    #status { color: #f0c79a; }
+    #trip { position: fixed; right: 16px; bottom: 16px; padding: 8px 14px; background: #202423ee;
+      border: 1px solid #c1a27b66; border-radius: 6px; font-variant-numeric: tabular-nums; }
+    #trip:empty { display: none; }
+  </style>
+  <script type="importmap">{"imports":{"three":"../vendor/three/three.module.js","three/addons/":"../vendor/three/addons/"}}</script>
+  <script defer src="./vendor/babylon-9.38.1/babylon.js"></script>
+</head>
+<body>
+  <canvas id="view" aria-label="Driving view"></canvas>
+  <section id="controls" aria-labelledby="title">
+    <h1 id="title">Red Mesa Junction</h1>
+    <div class="row" aria-label="Weather" role="group">
+      <button data-weather="golden" type="button" disabled>Golden hour</button>
+      <button data-weather="clear" type="button" disabled>Clear day</button>
+      <button data-weather="rain" type="button" disabled>Rain at dusk</button>
+      <button id="atmosphere" aria-pressed="true" type="button" disabled>Light shafts</button>
+    </div>
+    <div class="row" aria-label="Driving controls" role="group">
+      <button id="approach" type="button" disabled>Town approach</button>
+      <button id="street" type="button" disabled>Main street</button>
+      <button id="fuel" type="button" disabled>Fuel stop</button>
+      <button id="cruise" aria-pressed="false" type="button" disabled>Cruise</button>
+      <button id="camera" type="button" disabled>Cab view</button>
+      <button id="lights" aria-pressed="false" type="button" disabled>Headlights</button>
+      <button id="refuel" type="button" hidden>Refuel</button>
+    </div>
+    <p>WASD drive · Space brake · R reset · H hide controls</p>
+    <p id="status" role="status">Loading Babylon.js and the Red Mesa route…</p>
+  </section>
+  <div id="trip"></div>
+  <script type="module" src="./mesa/drive.js"></script>
+</body>
+</html>

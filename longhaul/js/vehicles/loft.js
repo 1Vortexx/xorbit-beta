@@ -7,12 +7,16 @@ import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.j
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _p = new THREE.Vector3(), _s = new THREE.Vector3();
 const _c = new THREE.Color();
 
+// Optional material substitution applied by Batch.add (materials.js routes bright metal to polished chrome)
+export const remap = { fn: null };
+
 // Collects geometry per material and builds one mesh per material.
 export class Batch {
-  constructor() { this.by = new Map(); this.tris = 0; }
+  constructor() { this.by = new Map(); this.tris = 0; this.route = null; }
   // o: { p: [x,y,z], r: [rx,ry,rz], s: number|[x,y,z], c: hex colour (vertex colour) }
   add(geo, mat, o = {}) {
     if (!mat) throw new Error("Batch.add: missing material");
+    if (remap.fn) mat = remap.fn(mat, o.c ?? 0xffffff);
     let g = geo.index ? geo.toNonIndexed() : geo;
     if (o.p || o.r || o.s !== undefined) {
       _p.set(...(o.p || [0, 0, 0]));
@@ -29,9 +33,11 @@ export class Batch {
     g.setAttribute("color", new THREE.BufferAttribute(col, 3));
     for (const k of Object.keys(g.attributes)) if (!["position", "normal", "uv", "color"].includes(k)) g.deleteAttribute(k);
     g.morphAttributes = {};
-    if (!this.by.has(mat)) this.by.set(mat, []);
-    this.by.get(mat).push(g);
-    this.tris += n / 3;
+    // route(mat, g) may send a piece to another batch (parts that can come off in a crash: models.js)
+    const to = (this.route && this.route(mat, g)) || this;
+    if (!to.by.has(mat)) to.by.set(mat, []);
+    to.by.get(mat).push(g);
+    to.tris += n / 3;
     return this;
   }
   raw(pos, nor, uv, mat, c) {
@@ -95,6 +101,42 @@ export function extrudeX(profile, width, bevel = 0, curveSeg = 4) {
   g.rotateY(Math.PI / 2);
   return g;
 }
+// Sweep a closed cross-section along a path in plan (bumper blades that wrap round the corners).
+// profile: [[d, y], …] closed, counter-clockwise with d pointing outward; path: [[x, z, nx, nz], …] where (nx, nz)
+// is the unit outward direction at that point. Smooth-shaded round the profile; both ends capped.
+export function sweepPlan(profile, path) {
+  const np = profile.length, pos = [], idx = [], uv = [];
+  let u = 0;
+  path.forEach(([x, z, nx, nz], i) => {
+    if (i) u += Math.hypot(x - path[i - 1][0], z - path[i - 1][1]);
+    profile.forEach(([d, y], j) => { pos.push(x + nx * d, y, z + nz * d); uv.push(u * 0.5, j / np); });
+  });
+  // Winding: the outward side must face out whichever way the path runs
+  const [x0, z0] = path[0], [x1, z1] = path[1], nx = path[0][2], nz = path[0][3];
+  const flip = (x1 - x0) * nz - (z1 - z0) * nx < 0;
+  const quad = (a, b, c, d) => (flip ? idx.push(a, c, b, a, d, c) : idx.push(a, b, c, a, c, d));
+  for (let i = 0; i < path.length - 1; i++) for (let j = 0; j < np; j++) {
+    const a = i * np + j, b = i * np + (j + 1) % np;
+    quad(a, b, b + np, a + np);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  const caps = [];
+  for (const [end, dir] of [[0, -1], [path.length - 1, 1]]) {
+    const [x, z, ex, ez] = path[end], cp = [], ci = [];
+    for (const [d, y] of profile) cp.push(x + ex * d, y, z + ez * d);
+    for (let j = 1; j < np - 1; j++) ((dir < 0) !== flip ? ci.push(0, j + 1, j) : ci.push(0, j, j + 1));
+    const c = new THREE.BufferGeometry();
+    c.setAttribute("position", new THREE.Float32BufferAttribute(cp, 3));
+    c.setAttribute("uv", new THREE.Float32BufferAttribute(new Float32Array(np * 2), 2));
+    c.setIndex(ci); c.computeVertexNormals();
+    caps.push(c.toNonIndexed());
+  }
+  return mergeGeometries([g.toNonIndexed(), ...caps], false);
+}
 // Flat polygon in the plane z = const facing ±z. contour/holes are [[x, y], …]
 export function capXY(contour, z, facing = 1, holes = []) {
   const c2 = contour.map(([x, y]) => new THREE.Vector2(x, y));
@@ -131,9 +173,51 @@ export function roundedRect(cx, cy, w, h, r, seg = 4) {
 //   uv(name, i, j, p) → [u, v] | null              override the default (length along body, arc length up the profile)
 //   zRange: [zMax, zMin], vScale
 // Returns Map name → { pos, nor, uv }.
-export function loft(P, opts) {
+// Smooth a station's rows into a curve through them: kr points per original interval, a Hermite spline whose tangents
+// come from the neighbouring rows (scaled to the interval, so uneven spacing does not overshoot), broken at crease
+// rows (one-sided tangents there, so the crease stays a crisp line). The original rows stay on the curve.
+export function refineRows(P0, kr, creases) {
+  if (kr <= 1) return P0;
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const len = (v) => Math.hypot(v[0], v[1], v[2]);
+  return P0.map((st) => {
+    const n = st.length, out = [];
+    const tan = (j, seg) => {                       // tangent at row j for the interval of length seg
+      const crease = creases.has(j);
+      let v;
+      if (j === 0 || (crease && seg === "f")) v = sub(st[j + 1], st[j]);
+      else if (j === n - 1 || (crease && seg === "b")) v = sub(st[j], st[j - 1]);
+      else {
+        const d0 = len(sub(st[j], st[j - 1])), d1 = len(sub(st[j + 1], st[j]));
+        if (d0 + d1 < 1e-9) return [0, 0, 0];
+        const w = sub(st[j + 1], st[j - 1]);
+        return [w[0] / (d0 + d1), w[1] / (d0 + d1), w[2] / (d0 + d1)];
+      }
+      const l = len(v) || 1;
+      return [v[0] / l, v[1] / l, v[2] / l];
+    };
+    for (let j = 0; j < n - 1; j++) {
+      const a = st[j], b = st[j + 1], d = len(sub(b, a));
+      const m0 = tan(j, "f"), m1 = tan(j + 1, "b");
+      for (let t = 0; t < kr; t++) {
+        const u = t / kr;
+        if (!t || d < 1e-6) { out.push(t ? [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u] : a.slice()); continue; }
+        const u2 = u * u, u3 = u2 * u, h00 = 2 * u3 - 3 * u2 + 1, h10 = u3 - 2 * u2 + u, h01 = -2 * u3 + 3 * u2, h11 = u3 - u2;
+        out.push([0, 1, 2].map((k) => h00 * a[k] + h10 * d * m0[k] + h01 * b[k] + h11 * d * m1[k]));
+      }
+    }
+    out.push(st[n - 1].slice());
+    return out;
+  });
+}
+
+export function loft(P0, opts) {
+  // opts.refine: rows per original interval (the surface is smoothed through the given rows, opts.hardRows stay crisp).
+  // part / uv / inner keep working in original row numbers (uv gets a fractional row).
+  const kr = opts.refine || 1, hard0 = opts.hardRows || new Set();
+  const P = refineRows(P0, kr, hard0);
   const ns = P.length, nr = P[0].length;
-  const hardRows = opts.hardRows || new Set(), hardSt = opts.hardStations || new Set();
+  const hardRows = new Set([...hard0].map((j) => j * kr)), hardSt = opts.hardStations || new Set();
   const [zMax, zMin] = opts.zRange, vScale = opts.vScale || 3.2;
   const out = new Map();
   const bucket = (name) => { let b = out.get(name); if (!b) out.set(name, (b = { pos: [], nor: [], uv: [] })); return b; };
@@ -150,7 +234,7 @@ export function loft(P, opts) {
         const n = [(uy * vz - uz * vy) * side, (uz * vx - ux * vz) * side, (ux * vy - uy * vx) * side];
         const area = Math.hypot(n[0], n[1], n[2]);
         N[i].push(n);
-        names[i].push(area < 2e-7 ? null : opts.part(i, j, side));
+        names[i].push(area < 2e-7 / (kr * kr) ? null : opts.part(i, Math.floor(j / kr), side));
       }
     }
     const cellOk = (i, j) => i >= 0 && j >= 0 && i < ns - 1 && j < nr - 1 && names[i][j];
@@ -168,7 +252,7 @@ export function loft(P, opts) {
     };
     const uvOf = (name, i, j) => {
       const p = Q[i][j];
-      const c = opts.uv && opts.uv(name, i, j, p);
+      const c = opts.uv && opts.uv(name, i, j / kr, p);
       return c || [(zMax - p[2]) / (zMax - zMin), arc[i][j] / vScale];
     };
     for (let i = 0; i < ns - 1; i++) for (let j = 0; j < nr - 1; j++) {

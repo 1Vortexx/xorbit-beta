@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>people probe</title>
+<script type="importmap">{"imports":{"three":"../vendor/three/three.module.js","three/addons/":"../vendor/three/addons/"}}</script></head>
+<body><pre id="out">probing…</pre>
+<script type="module">
+// Measures the base meshes in their bind pose (dumped with chrome --dump-dom): bones, mesh list, head landmarks.
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+const res = {};
+for (const g of ["male", "female"]) {
+  const gl = await new GLTFLoader().loadAsync(`../assets/people/base/${g}.gltf`);
+  gl.scene.updateMatrixWorld(true);
+  const r = res[g] = { meshes: [], bones: {} };
+  let skel;
+  gl.scene.traverse(o => {
+    if (o.isSkinnedMesh) {
+      skel = o.skeleton;
+      const p = o.geometry.attributes.position, v = new THREE.Vector3();
+      const bb = new THREE.Box3();
+      for (let i = 0; i < p.count; i++) { o.getVertexPosition(i, v); o.localToWorld(v); bb.expandByPoint(v); }
+      r.meshes.push({ name: o.name, verts: p.count, mat: o.material.name, min: bb.min.toArray().map(x => +x.toFixed(3)), max: bb.max.toArray().map(x => +x.toFixed(3)),
+        morph: Object.keys(o.geometry.morphAttributes), uv: Object.keys(o.geometry.attributes) });
+    }
+  });
+  for (const b of skel.bones) {
+    const w = new THREE.Vector3(); b.getWorldPosition(w);
+    r.bones[b.name] = { p: w.toArray().map(x => +x.toFixed(3)), parent: b.parent?.name, q: b.quaternion.toArray().map(x => +x.toFixed(3)), s: b.scale.toArray().map(x=>+x.toFixed(3)) };
+  }
+  // Head landmarks from the body mesh: vertices mostly weighted to Head
+  let body; gl.scene.traverse(o => { if (o.isSkinnedMesh && o.geometry.attributes.position.count > 5000) body = o; });
+  const hi = skel.bones.findIndex(b => b.name === "Head");
+  const P = body.geometry.attributes.position, SI = body.geometry.attributes.skinIndex, SW = body.geometry.attributes.skinWeight;
+  const v = new THREE.Vector3(), pts = [];
+  for (let i = 0; i < P.count; i++) {
+    let w = 0; for (let k = 0; k < 4; k++) if (SI.getComponent(i, k) === hi) w += SW.getComponent(i, k);
+    if (w > 0.5) { body.getVertexPosition(i, v); body.localToWorld(v); pts.push(v.clone()); }
+  }
+  const hb = new THREE.Box3().setFromPoints(pts);
+  const front = pts.filter(p => Math.abs(p.x) < 0.004);
+  // Mid-line profile: max z per 5 mm of height
+  const prof = {};
+  for (const p of front) { const k = Math.round(p.y * 200) / 200; if (!(k in prof) || p.z > prof[k]) prof[k] = p.z; }
+  r.head = { verts: pts.length, min: hb.min.toArray().map(x => +x.toFixed(3)), max: hb.max.toArray().map(x => +x.toFixed(3)),
+    profile: Object.entries(prof).sort((a, b) => a[0] - b[0]).map(([y, z]) => [+(+y).toFixed(3), +z.toFixed(3)]) };
+  // width of head per height
+  const wid = {};
+  for (const p of pts) { const k = Math.round(p.y * 100) / 100; wid[k] = Math.max(wid[k] || 0, Math.abs(p.x)); }
+  r.head.width = Object.entries(wid).sort((a, b) => a[0] - b[0]).map(([y, x]) => [+(+y).toFixed(2), +x.toFixed(3)]);
+  // eye mesh centres per side
+  gl.scene.traverse(o => {
+    if (o.isSkinnedMesh && /Eye/.test(o.material.name)) {
+      const s = [new THREE.Vector3(), new THREE.Vector3()], n = [0, 0], q = new THREE.Vector3(), bbs=[new THREE.Box3(),new THREE.Box3()];
+      const PP = o.geometry.attributes.position;
+      for (let i = 0; i < PP.count; i++) { o.getVertexPosition(i, q); o.localToWorld(q); const k = q.x > 0 ? 1 : 0; s[k].add(q); n[k]++; bbs[k].expandByPoint(q); }
+      r.eyes = s.map((c, k) => ({ c: c.divideScalar(n[k]).toArray().map(x => +x.toFixed(4)), min: bbs[k].min.toArray().map(x=>+x.toFixed(4)), max: bbs[k].max.toArray().map(x=>+x.toFixed(4)) }));
+    }
+  });
+}
+// Animation tracks: which bones get position/scale tracks
+const an = await new GLTFLoader().loadAsync("../assets/people/anim/ual1.glb");
+const kinds = {};
+for (const c of an.animations) for (const t of c.tracks) { const [b, prop] = t.name.split("."); (kinds[prop] ||= new Set()).add(b); }
+res.tracks = Object.fromEntries(Object.entries(kinds).map(([k, s]) => [k, k === "quaternion" ? s.size : [...s]]));
+const walk = an.animations.find(a => a.name === "Walk_Loop"), jog = an.animations.find(a => a.name === "Jog_Fwd_Loop");
+res.durations = Object.fromEntries(an.animations.map(a => [a.name, +a.duration.toFixed(2)]));
+let mann; an.scene.traverse(o => { if (o.isSkinnedMesh) mann = o; });
+res.mannequinBones = mann.skeleton.bones.length;
+document.querySelector("#out").textContent = JSON.stringify(res);
+</script></body></html>

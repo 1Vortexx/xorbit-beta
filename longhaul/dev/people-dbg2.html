@@ -1,0 +1,16 @@
+<!doctype html><html><head><meta charset="utf-8"><script type="importmap">{"imports":{"three":"../vendor/three/three.module.js","three/addons/":"../vendor/three/addons/"}}</script></head>
+<body><pre id="out">…</pre><script type="module">
+import * as THREE from "three";
+import { preparePeople } from "../js/people/assets.js";
+import { buildPerson } from "../js/people/build.js";
+import { Motion } from "../js/people/motion.js";
+import * as CORE from "../js/people/cast/core.js";
+await preparePeople();
+const p = buildPerson(CORE.CAL); const m = new Motion(p, {});
+const { GROUND_DBG } = await import("../js/people/motion.js");
+const samples = [];
+for (let i = 0; i < 160; i++) { m.update(1 / 60, { speed: 3.2 }); if (i > 100) { const a = p.bones.ball_l.getWorldPosition(new THREE.Vector3()).y, b = p.bones.ball_r.getWorldPosition(new THREE.Vector3()).y; samples.push(+Math.min(a, b).toFixed(3)); } }
+window.extra = { samples, rootY: p.bones.root.position.y, ground: GROUND_DBG && Object.fromEntries(GROUND_DBG), weights: m.mixer._actions.map(a => [a.getClip().name, +a.getEffectiveWeight().toFixed(2)]).filter(x => x[1] > 0), ballH: p.ballH, leg: p.legLength };
+const w = (n) => p.bones[n].getWorldPosition(new THREE.Vector3()).toArray().map(x => +x.toFixed(3));
+document.querySelector("#out").textContent = JSON.stringify({ extra: window.extra, hl: w("hand_l"), hr: w("hand_r"), ul: w("upperarm_l"), ll: w("lowerarm_l"), pel: w("pelvis"), holdW: m.holdW });
+</script></body></html>
